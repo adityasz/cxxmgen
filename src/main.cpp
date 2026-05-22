@@ -2,9 +2,11 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Tooling/CommonOptionsParser.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/Support/ThreadPool.h>
 
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <ranges>
 #include <string_view>
@@ -22,6 +24,9 @@ static llvm::cl::opt<std::string> moduleName("name",
 static llvm::cl::opt<std::string> output("o",
                                          llvm::cl::desc("Specify output path"),
                                          llvm::cl::cat(toolCategory));
+static llvm::cl::opt<unsigned> numJobs(
+    "j", llvm::cl::desc("Number of parallel jobs (default: # CPUs)"),
+    llvm::cl::init(0), llvm::cl::cat(toolCategory));
 static llvm::cl::opt<std::string> nsFilter(
     "namespace", llvm::cl::desc("Filter symbol by namespace"),
     llvm::cl::cat(toolCategory));
@@ -31,20 +36,18 @@ static llvm::cl::opt<bool> ilHeader(
     llvm::cl::cat(toolCategory));
 
 class ModuleWrapper {
- private:
-  const fs::path file;
+  const fs::path header_path;
+  bool ilHeader;
 
   struct Ns {
     std::unordered_set<std::string> symbols;
-    std::unordered_map<std::string, Ns> nss;
+    std::unordered_map<std::string, Ns> namespaces;
 
-    Ns& operator[](const auto& name) { return nss[std::string(name)]; }
+    Ns& operator[](const auto& name) { return namespaces[std::string(name)]; }
 
     Ns& getNs(const auto& nss) {
-      std::reference_wrapper<Ns> cur = *this;
-      for (auto& ns : nss) {
-        cur = cur.get()[ns];
-      }
+      std::reference_wrapper cur = *this;
+      for (auto& ns : nss) cur = cur.get()[ns];
       return cur;
     }
 
@@ -53,9 +56,9 @@ class ModuleWrapper {
       for (const std::string& symbol : symbols) {
         content += (isExport ? "export " : "") + symbol + ";\n";
       }
-      for (const auto& ns : nss) {
-        content += "namespace " + ns.first + " {\n";
-        content += ns.second.toString(isExport);
+      for (const auto& [name, ns] : namespaces) {
+        content += "namespace " + name + " {\n";
+        content += ns.toString(isExport);
         content += "}\n";
       }
       return content;
@@ -63,42 +66,45 @@ class ModuleWrapper {
   } topLevel, ilNs;
 
  public:
-  ModuleWrapper(const fs::path& file) : file(file) {}
+  ModuleWrapper(const fs::path& file, bool ilHeader)
+      : header_path(file), ilHeader(ilHeader) {}
 
-  void addSymbol(NamedDecl* decl) {
+  void addSymbol(const NamedDecl* decl) {
     if (decl == nullptr || !decl->isFirstDecl()) return;
 
     auto qName = decl->getQualifiedNameAsString();
     std::deque<std::string_view> qNameSplit;
     for (const auto ns : std::views::split(qName, std::string_view("::"))) {
-      std::string_view nsSv(ns.begin(), ns.end());
-      if (nsSv != "(anonymous namespace)") qNameSplit.emplace_back(nsSv);
+      if (std::string_view nsSv(ns.begin(), ns.end());
+          nsSv != "(anonymous namespace)")
+        qNameSplit.emplace_back(nsSv);
     }
     const auto qNameNs = qNameSplit | std::views::take(qNameSplit.size() - 1);
 
     if (decl->getLinkageInternal() == Linkage::Internal) {
       if (ilHeader) {
-        auto& ns = ilNs.getNs(qNameNs);
+        auto& [symbols, _] = ilNs.getNs(qNameNs);
         std::string symbol;
         llvm::raw_string_ostream rso(symbol);
         decl->print(rso);
-        ns.symbols.emplace(symbol);
-      } else
+        symbols.emplace(symbol);
+      } else {
         llvm::errs() << qName + " has internal linkage. Skipping.\n";
+      }
     } else {
-      auto& ns = topLevel.getNs(qNameNs);
+      auto& [symbols, _] = topLevel.getNs(qNameNs);
       std::stringstream symbol;
       std::ranges::copy(qNameNs,
                         std::ostream_iterator<std::string_view>(symbol, "::"));
       symbol << qNameSplit.back();
-      ns.symbols.emplace("using " + symbol.str());
+      symbols.emplace("using " + symbol.str());
     }
   }
 
-  std::string toString(const std::string& name) const {
+  std::string toString(std::string_view module_name) const {
     std::string content;
-    content += "module;\n#include \"" + file.generic_string() + "\"\n";
-    content += "export module " + name + ";\n";
+    content += "module;\n#include \"" + header_path.generic_string() + "\"\n";
+    content += std::format("export module {};\n", module_name);
     content += topLevel.toString();
     return content;
   }
@@ -110,14 +116,14 @@ class ModuleWrapper {
   }
 };
 
-class FindAllSymbols : public RecursiveASTVisitor<FindAllSymbols> {
- private:
-  using Base = RecursiveASTVisitor<FindAllSymbols>;
-
+class FindAllSymbolsVisitor
+    : public RecursiveASTVisitor<FindAllSymbolsVisitor> {
   ModuleWrapper& wrapper;
+  std::string_view nsFilter;
 
  public:
-  FindAllSymbols(ModuleWrapper& wrapper) : wrapper(wrapper) {}
+  FindAllSymbolsVisitor(ModuleWrapper& wrapper, std::string_view nsFilter)
+      : wrapper(wrapper), nsFilter(nsFilter) {}
 
   bool TraverseDecl(Decl* decl) {
     switch (decl->getKind()) {
@@ -157,31 +163,30 @@ class FindAllSymbols : public RecursiveASTVisitor<FindAllSymbols> {
 #undef VISIT_DECL
 };
 
-class CreateModule : public ASTConsumer {
- private:
-  const fs::path modulePath;
+class CreateModuleConsumer : public ASTConsumer {
+  std::string moduleName;
   ModuleWrapper wrapper;
-  FindAllSymbols visitor;
+  FindAllSymbolsVisitor visitor;
+  bool ilHeader;
+  std::string& moduleContent;
+  std::string& ilHeaderContent;
 
  public:
-  CreateModule(CompilerInstance&, const fs::path& path)
-      : modulePath(output.getValue() / path.stem() += ".cppm"),
-        wrapper(fs::canonical(path)),
-        visitor(wrapper) {}
+  CreateModuleConsumer(CompilerInstance&, const fs::path& path,
+                       std::string_view nsFilter, bool ilHeader,
+                       std::string& moduleContent, std::string& ilHeaderContent,
+                       std::string moduleName)
+      : moduleName(std::move(moduleName)),
+        wrapper(fs::canonical(path), ilHeader),
+        visitor(wrapper, nsFilter),
+        ilHeader(ilHeader),
+        moduleContent(moduleContent),
+        ilHeaderContent(ilHeaderContent) {}
 
-  ~CreateModule() {
-    fs::create_directories(modulePath.parent_path());
-
-    std::ofstream os{modulePath, std::ios::binary};
-    os.exceptions(std::ios::failbit);
-    os << wrapper.toString(!moduleName.empty()
-                               ? moduleName.getValue()
-                               : modulePath.stem().generic_string());
+  ~CreateModuleConsumer() override {
+    moduleContent = wrapper.toString(moduleName);
     if (ilHeader) {
-      std::ofstream os{fs::path(modulePath).replace_extension("hpp"),
-                       std::ios::binary};
-      os.exceptions(std::ios::failbit);
-      os << wrapper.ilToString();
+      ilHeaderContent = wrapper.ilToString();
     }
   }
 
@@ -190,23 +195,107 @@ class CreateModule : public ASTConsumer {
   }
 };
 
-template <class Consumer>
-class CommonFA : public ASTFrontendAction {
+class CreateModuleAction : public ASTFrontendAction {
+  std::string_view nsFilter;
+  bool ilHeader;
+  std::string& moduleContent;
+  std::string& ilHeaderContent;
+  fs::path output_dir;
+  std::string_view moduleName;
+
  public:
-  std::unique_ptr<ASTConsumer> CreateASTConsumer(
-      CompilerInstance& ci, llvm::StringRef path) override {
-    return std::make_unique<Consumer>(ci, path.str());
+  CreateModuleAction(std::string_view nsFilter, bool ilHeader,
+                     std::string& moduleContent, std::string& ilHeaderContent,
+                     std::string_view output_dir, std::string_view moduleName)
+      : nsFilter(nsFilter),
+        ilHeader(ilHeader),
+        moduleContent(moduleContent),
+        ilHeaderContent(ilHeaderContent),
+        output_dir(output_dir),
+        moduleName(moduleName) {}
+
+ protected:
+  std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& ci,
+                                                 StringRef path) override {
+    fs::path header_path{path.str()};
+    auto modName = moduleName.size() ? moduleName : header_path.stem();
+    return std::make_unique<CreateModuleConsumer>(
+        ci, header_path, nsFilter, ilHeader, moduleContent, ilHeaderContent,
+        modName.generic_string());
+  }
+};
+
+static thread_local size_t currSourceIdx = 0;
+
+class CreateModuleActionFactory : public FrontendActionFactory {
+  std::string_view nsFilter;
+  std::string moduleName;
+  bool ilHeader;
+
+ public:
+  std::vector<std::string> moduleContents;
+  std::vector<std::string> ilHeaderContents;
+
+  CreateModuleActionFactory(std::string_view nsFilter,
+                            std::string_view moduleName, size_t num_sources,
+                            bool ilHeader)
+      : nsFilter(nsFilter), moduleName(moduleName), ilHeader(ilHeader) {
+    moduleContents.resize(num_sources);
+    ilHeaderContents.resize(num_sources);
+  }
+  ~CreateModuleActionFactory() override {}
+  std::unique_ptr<FrontendAction> create() override {
+    return std::make_unique<CreateModuleAction>(
+        nsFilter, ilHeader, moduleContents[currSourceIdx],
+        ilHeaderContents[currSourceIdx], output.getValue(), moduleName);
   }
 };
 
 int main(int argc, const char** argv) {
   output.setInitialValue(fs::current_path().generic_string());
+
   auto expectedParser = CommonOptionsParser::create(argc, argv, toolCategory);
   if (!expectedParser) {
     llvm::errs() << expectedParser.takeError();
     return 1;
   }
+
   CommonOptionsParser& op = expectedParser.get();
-  ClangTool tool(op.getCompilations(), op.getSourcePathList());
-  return tool.run(newFrontendActionFactory<CommonFA<CreateModule>>().get());
+  const auto& sources = op.getSourcePathList();
+
+  CreateModuleActionFactory factory{
+      nsFilter, !moduleName.empty() ? moduleName.getValue() : "",
+      sources.size(), ilHeader};
+
+  llvm::DefaultThreadPool pool(llvm::hardware_concurrency(numJobs.getValue()));
+  std::vector<std::shared_future<int>> futures;
+
+  for (const auto& [i, source] : sources | std::views::enumerate) {
+    futures.push_back(pool.async([&op, &factory, i, source] {
+      currSourceIdx = i;
+      ClangTool tool(op.getCompilations(), {source});
+      return tool.run(&factory);
+    }));
+  }
+
+  for (auto& future : futures) {
+    if (int code = future.get(); code != 0) return code;
+  }
+
+  for (const auto& [source, content, ilContent] : std::views::zip(
+           sources, factory.moduleContents, factory.ilHeaderContents)) {
+    auto modulePath = output.getValue() / fs::path(source).stem() += ".cppm";
+    fs::create_directories(modulePath.parent_path());
+
+    std::ofstream os{modulePath, std::ios::binary};
+    os.exceptions(std::ios::failbit);
+    os << content;
+
+    if (ilHeader) {
+      std::ofstream ilOs{fs::path(modulePath).replace_extension("hpp"),
+                         std::ios::binary};
+      ilOs.exceptions(std::ios::failbit);
+      ilOs << ilContent;
+    }
+  }
 }
