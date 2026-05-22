@@ -69,7 +69,7 @@ class ModuleWrapper {
     if (decl == nullptr || !decl->isFirstDecl()) return;
 
     auto qName = decl->getQualifiedNameAsString();
-    std::deque<const std::string_view> qNameSplit;
+    std::deque<std::string_view> qNameSplit;
     for (const auto ns : std::views::split(qName, std::string_view("::"))) {
       std::string_view nsSv(ns.begin(), ns.end());
       if (nsSv != "(anonymous namespace)") qNameSplit.emplace_back(nsSv);
