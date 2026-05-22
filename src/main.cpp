@@ -38,11 +38,11 @@ class ModuleWrapper {
     std::unordered_set<std::string> symbols;
     std::unordered_map<std::string, Ns> nss;
 
-    Ns &operator[](const auto &name) { return nss[std::string(name)]; }
+    Ns& operator[](const auto& name) { return nss[std::string(name)]; }
 
-    Ns &getNs(const auto &nss) {
+    Ns& getNs(const auto& nss) {
       std::reference_wrapper<Ns> cur = *this;
-      for (auto &ns : nss) {
+      for (auto& ns : nss) {
         cur = cur.get()[ns];
       }
       return cur;
@@ -50,10 +50,10 @@ class ModuleWrapper {
 
     std::string toString(bool isExport = true) const {
       std::string content;
-      for (const std::string &symbol : symbols) {
+      for (const std::string& symbol : symbols) {
         content += (isExport ? "export " : "") + symbol + ";\n";
       }
-      for (const auto &ns : nss) {
+      for (const auto& ns : nss) {
         content += "namespace " + ns.first + " {\n";
         content += ns.second.toString(isExport);
         content += "}\n";
@@ -63,9 +63,9 @@ class ModuleWrapper {
   } topLevel, ilNs;
 
  public:
-  ModuleWrapper(const fs::path &file) : file(file) {}
+  ModuleWrapper(const fs::path& file) : file(file) {}
 
-  void addSymbol(NamedDecl *decl) {
+  void addSymbol(NamedDecl* decl) {
     if (decl == nullptr || !decl->isFirstDecl()) return;
 
     auto qName = decl->getQualifiedNameAsString();
@@ -78,7 +78,7 @@ class ModuleWrapper {
 
     if (decl->getLinkageInternal() == Linkage::Internal) {
       if (ilHeader) {
-        auto &ns = ilNs.getNs(qNameNs);
+        auto& ns = ilNs.getNs(qNameNs);
         std::string symbol;
         llvm::raw_string_ostream rso(symbol);
         decl->print(rso);
@@ -86,7 +86,7 @@ class ModuleWrapper {
       } else
         llvm::errs() << qName + " has internal linkage. Skipping.\n";
     } else {
-      auto &ns = topLevel.getNs(qNameNs);
+      auto& ns = topLevel.getNs(qNameNs);
       std::stringstream symbol;
       std::ranges::copy(qNameNs,
                         std::ostream_iterator<std::string_view>(symbol, "::"));
@@ -95,7 +95,7 @@ class ModuleWrapper {
     }
   }
 
-  std::string toString(const std::string &name) const {
+  std::string toString(const std::string& name) const {
     std::string content;
     content += "module;\n#include \"" + file.generic_string() + "\"\n";
     content += "export module " + name + ";\n";
@@ -114,27 +114,27 @@ class FindAllSymbols : public RecursiveASTVisitor<FindAllSymbols> {
  private:
   using Base = RecursiveASTVisitor<FindAllSymbols>;
 
-  ModuleWrapper &wrapper;
+  ModuleWrapper& wrapper;
 
  public:
-  FindAllSymbols(ModuleWrapper &wrapper) : wrapper(wrapper) {}
+  FindAllSymbols(ModuleWrapper& wrapper) : wrapper(wrapper) {}
 
-  bool TraverseDecl(Decl *decl) {
+  bool TraverseDecl(Decl* decl) {
     switch (decl->getKind()) {
       case Decl::TranslationUnit:
         return TraverseTranslationUnitDecl(
-            static_cast<TranslationUnitDecl *>(decl));
+            static_cast<TranslationUnitDecl*>(decl));
       case Decl::Namespace:
-        return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
+        return TraverseNamespaceDecl(static_cast<NamespaceDecl*>(decl));
       default:
         break;
     }
     switch (decl->getKind()) {
 #define ABSTRACT_DECL(DECL)
-#define DECL(CLASS, BASE)                                           \
-  case Decl::CLASS:                                                 \
-    if (!WalkUpFrom##CLASS##Decl(static_cast<CLASS##Decl *>(decl))) \
-      return false;                                                 \
+#define DECL(CLASS, BASE)                                          \
+  case Decl::CLASS:                                                \
+    if (!WalkUpFrom##CLASS##Decl(static_cast<CLASS##Decl*>(decl))) \
+      return false;                                                \
     break;
 #include "clang/AST/DeclNodes.inc"
     }
@@ -142,7 +142,7 @@ class FindAllSymbols : public RecursiveASTVisitor<FindAllSymbols> {
   }
 
 #define VISIT_DECL(TYPE)                                                      \
-  bool Visit##TYPE##Decl(TYPE##Decl *decl) {                                  \
+  bool Visit##TYPE##Decl(TYPE##Decl* decl) {                                  \
     if (!decl->isImplicit() &&                                                \
         decl->getQualifiedNameAsString().find(nsFilter) != std::string::npos) \
       wrapper.addSymbol(decl);                                                \
@@ -164,7 +164,7 @@ class CreateModule : public ASTConsumer {
   FindAllSymbols visitor;
 
  public:
-  CreateModule(CompilerInstance &, const fs::path &path)
+  CreateModule(CompilerInstance&, const fs::path& path)
       : modulePath(output.getValue() / path.stem() += ".cppm"),
         wrapper(fs::canonical(path)),
         visitor(wrapper) {}
@@ -185,7 +185,7 @@ class CreateModule : public ASTConsumer {
     }
   }
 
-  void HandleTranslationUnit(ASTContext &ctx) override {
+  void HandleTranslationUnit(ASTContext& ctx) override {
     visitor.TraverseDecl(ctx.getTranslationUnitDecl());
   }
 };
@@ -194,19 +194,19 @@ template <class Consumer>
 class CommonFA : public ASTFrontendAction {
  public:
   std::unique_ptr<ASTConsumer> CreateASTConsumer(
-      CompilerInstance &ci, llvm::StringRef path) override {
+      CompilerInstance& ci, llvm::StringRef path) override {
     return std::make_unique<Consumer>(ci, path.str());
   }
 };
 
-int main(int argc, const char **argv) {
+int main(int argc, const char** argv) {
   output.setInitialValue(fs::current_path().generic_string());
   auto expectedParser = CommonOptionsParser::create(argc, argv, toolCategory);
   if (!expectedParser) {
     llvm::errs() << expectedParser.takeError();
     return 1;
   }
-  CommonOptionsParser &op = expectedParser.get();
+  CommonOptionsParser& op = expectedParser.get();
   ClangTool tool(op.getCompilations(), op.getSourcePathList());
   return tool.run(newFrontendActionFactory<CommonFA<CreateModule>>().get());
 }
