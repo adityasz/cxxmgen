@@ -76,8 +76,7 @@ int main(int argc, const char** argv) {
 
   for (const auto& [source, content, ilContent] : std::views::zip(
            sources, factory.moduleContents, factory.ilHeaderContents)) {
-    auto modulePath = output.getValue() / fs::path(source).stem() +=
-        ".cppm";
+    auto modulePath = output.getValue() / fs::path(source).stem() += ".cppm";
     fs::create_directories(modulePath.parent_path());
 
     std::ofstream os{modulePath, std::ios::binary};

@@ -18,14 +18,13 @@ using namespace cmg;
 using namespace clang;
 using namespace tooling;
 
-std::string ModuleWrapper::Ns::toString(bool isExport) const {
+std::string ModuleWrapper::Ns::toString() const {
   std::string content;
-  for (const std::string& symbol : symbols) {
-    content += (isExport ? "export " : "") + symbol + ";\n";
-  }
+  for (const std::string& symbol : symbols)
+    content += std::format("{};\n", symbol);
   for (const auto& [name, ns] : namespaces) {
     content += "namespace " + name + " {\n";
-    content += ns.toString(isExport);
+    content += ns.toString();
     content += "}\n";
   }
   return content;
@@ -97,13 +96,15 @@ std::string ModuleWrapper::toString() const {
   else
     content += std::format("\"{}\"", path);
   content += std::format("\nexport module {};\n", moduleName);
+  content += "export {\n";
   content += topLevel.toString();
+  content += "}\n";
   return content;
 }
 
 std::string ModuleWrapper::ilToString() const {
   std::string content;
-  content += ilNs.toString(false);
+  content += ilNs.toString();
   return content;
 }
 

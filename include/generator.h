@@ -47,7 +47,7 @@ class ModuleWrapper {
       return cur;
     }
 
-    std::string toString(bool isExport = true) const;
+    std::string toString() const;
   } topLevel, ilNs;
 
  public:
