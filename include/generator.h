@@ -16,6 +16,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cmg {
@@ -29,6 +30,9 @@ extern llvm::cl::opt<std::string> output;
 class ModuleWrapper {
   const fs::path headerPath;
   std::string moduleName;
+  clang::DiagnosticsEngine& diags;
+  std::vector<std::pair<std::string, std::string>> replacePaths;
+  bool angleBrackets;
   bool ilHeader;
 
   struct Ns {
@@ -47,7 +51,10 @@ class ModuleWrapper {
   } topLevel, ilNs;
 
  public:
-  ModuleWrapper(fs::path file, std::string moduleName, bool ilHeader);
+  ModuleWrapper(
+      fs::path file, std::string moduleName, clang::DiagnosticsEngine& diags,
+      std::vector<std::pair<std::string, std::string>> replacePaths = {},
+      bool angleBrackets = false, bool ilHeader = false);
 
   void addSymbol(const clang::NamedDecl* decl);
 
@@ -81,13 +88,16 @@ class CreateModuleConsumer : public clang::ASTConsumer {
   FindAllSymbolsVisitor visitor;
   std::string& moduleContent;
   std::string& ilHeaderContent;
+  bool angleBrackets;
   bool ilHeader;
 
  public:
-  CreateModuleConsumer(clang::CompilerInstance&, const fs::path& path,
-                       std::string moduleName, std::string& moduleContent,
-                       std::string& ilHeaderContent, std::string_view nsFilter,
-                       bool ilHeader);
+  CreateModuleConsumer(
+      clang::CompilerInstance&, const fs::path& path, std::string moduleName,
+      std::string& moduleContent, std::string& ilHeaderContent,
+      std::string_view nsFilter,
+      std::vector<std::pair<std::string, std::string>> replacePaths = {},
+      bool angleBrackets = false, bool ilHeader = false);
 
   ~CreateModuleConsumer() override;
 
@@ -100,12 +110,17 @@ class CreateModuleAction : public clang::ASTFrontendAction {
   std::string& moduleContent;
   std::string& ilHeaderContent;
   std::string_view nsFilter;
+  std::vector<std::pair<std::string, std::string>> replacePaths;
+  bool angleBrackets;
   bool ilHeader;
 
  public:
-  CreateModuleAction(std::string_view moduleName, std::string_view output_dir,
-                     std::string& moduleContent, std::string& ilHeaderContent,
-                     std::string_view nsFilter, bool ilHeader);
+  CreateModuleAction(
+      std::string_view moduleName, std::string_view output_dir,
+      std::string& moduleContent, std::string& ilHeaderContent,
+      std::string_view nsFilter,
+      std::vector<std::pair<std::string, std::string>> replacePaths = {},
+      bool angleBrackets = false, bool ilHeader = false);
 
  protected:
   std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
@@ -115,15 +130,19 @@ class CreateModuleAction : public clang::ASTFrontendAction {
 class CreateModuleActionFactory : public clang::tooling::FrontendActionFactory {
   std::string_view nsFilter;
   std::string_view moduleName;
+  std::vector<std::pair<std::string, std::string>> replacePaths;
+  bool angleBrackets;
   bool ilHeader;
 
  public:
   std::vector<std::string> moduleContents;
   std::vector<std::string> ilHeaderContents;
 
-  CreateModuleActionFactory(std::string_view nsFilter,
-                            std::string_view moduleName, size_t num_sources,
-                            bool ilHeader);
+  CreateModuleActionFactory(
+      std::string_view nsFilter, std::string_view moduleName,
+      size_t num_sources,
+      std::vector<std::pair<std::string, std::string>> replacePaths = {},
+      bool angleBrackets = false, bool ilHeader = false);
   ~CreateModuleActionFactory() override;
   std::unique_ptr<clang::FrontendAction> create() override;
 };

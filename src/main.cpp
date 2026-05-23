@@ -25,6 +25,14 @@ static llvm::cl::opt<bool> ilHeader(
     "internal-linkage-as-header",
     llvm::cl::desc("Generate internal linkage header"),
     llvm::cl::cat(toolCategory));
+static llvm::cl::list<std::string> replacePath(
+    "replace-path",
+    llvm::cl::desc("Replace a path component with another in #include paths"),
+    llvm::cl::multi_val(2), llvm::cl::cat(toolCategory));
+static llvm::cl::opt<bool> angleBrackets(
+    "angle-brackets",
+    llvm::cl::desc("Use angle brackets instead of quotes in include paths"),
+    llvm::cl::cat(toolCategory));
 }  // namespace cmg
 
 using namespace cmg;
@@ -43,9 +51,14 @@ int main(int argc, const char** argv) {
   CommonOptionsParser& op = expectedParser.get();
   const auto& sources = op.getSourcePathList();
 
+  std::vector<std::pair<std::string, std::string>> replacePathsVec;
+  for (auto chunk : replacePath | std::views::chunk(2))
+    replacePathsVec.emplace_back(chunk[0], chunk[1]);
+
   CreateModuleActionFactory factory{
-      nsFilter, !moduleName.empty() ? moduleName.getValue() : "",
-      sources.size(), ilHeader};
+      nsFilter,       !moduleName.empty() ? moduleName.getValue() : "",
+      sources.size(), replacePathsVec,
+      angleBrackets,  ilHeader};
 
   llvm::DefaultThreadPool pool(llvm::hardware_concurrency(numJobs.getValue()));
   std::vector<std::shared_future<int>> futures;

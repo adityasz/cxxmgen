@@ -31,10 +31,15 @@ std::string ModuleWrapper::Ns::toString(bool isExport) const {
   return content;
 }
 
-ModuleWrapper::ModuleWrapper(fs::path file, std::string moduleName,
-                             bool ilHeader)
+ModuleWrapper::ModuleWrapper(
+    fs::path file, std::string moduleName, DiagnosticsEngine& diags,
+    std::vector<std::pair<std::string, std::string>> replacePaths,
+    bool angleBrackets, bool ilHeader)
     : headerPath(std::move(file)),
       moduleName(std::move(moduleName)),
+      diags(diags),
+      replacePaths(std::move(replacePaths)),
+      angleBrackets(angleBrackets),
       ilHeader(ilHeader) {}
 
 void ModuleWrapper::addSymbol(const NamedDecl* decl) {
@@ -70,9 +75,28 @@ void ModuleWrapper::addSymbol(const NamedDecl* decl) {
 }
 
 std::string ModuleWrapper::toString() const {
+  std::string path = headerPath.generic_string();
+  for (const auto& [from, to] : replacePaths) {
+    if (!from.empty()) {
+      if (size_t pos = path.find(from); pos != std::string::npos) {
+        path.replace(pos, from.length(), to);
+        break;
+      }
+    }
+  }
+  if (path.empty()) {
+    diags.Report(
+        diags.getCustomDiagID(DiagnosticsEngine::Error, "header path empty"));
+    return {};
+  }
+
   std::string content;
-  content += "module;\n#include \"" + headerPath.generic_string() + "\"\n";
-  content += std::format("export module {};\n", moduleName);
+  content += "module;\n#include ";
+  if (angleBrackets)
+    content += std::format("<{}>", path);
+  else
+    content += std::format("\"{}\"", path);
+  content += std::format("\nexport module {};\n", moduleName);
   content += topLevel.toString();
   return content;
 }
@@ -109,12 +133,12 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl* decl) {
   return true;
 }
 
-#define VISIT_DECL(TYPE)                                                      \
-  bool FindAllSymbolsVisitor::Visit##TYPE##Decl(TYPE##Decl* decl) {           \
-    if (!decl->isImplicit() &&                                                \
-        decl->getQualifiedNameAsString().find(nsFilter) != std::string::npos) \
-      wrapper.addSymbol(decl);                                                \
-    return true;                                                              \
+#define VISIT_DECL(TYPE)                                            \
+  bool FindAllSymbolsVisitor::Visit##TYPE##Decl(TYPE##Decl* decl) { \
+    if (!decl->isImplicit() &&                                      \
+        decl->getQualifiedNameAsString().contains(nsFilter))        \
+      wrapper.addSymbol(decl);                                      \
+    return true;                                                    \
   }
 
 VISIT_DECL(Tag)
@@ -125,13 +149,17 @@ VISIT_DECL(Template)
 #undef VISIT_DECL
 
 CreateModuleConsumer::CreateModuleConsumer(
-    CompilerInstance&, const fs::path& path, std::string moduleName,
+    CompilerInstance& ci, const fs::path& path, std::string moduleName,
     std::string& moduleContent, std::string& ilHeaderContent,
-    std::string_view nsFilter, bool ilHeader)
-    : wrapper(path, std::move(moduleName), ilHeader),
+    std::string_view nsFilter,
+    std::vector<std::pair<std::string, std::string>> replacePaths,
+    bool angleBrackets, bool ilHeader)
+    : wrapper(path, std::move(moduleName), ci.getDiagnostics(),
+              std::move(replacePaths), angleBrackets, ilHeader),
       visitor(wrapper, nsFilter),
       moduleContent(moduleContent),
       ilHeaderContent(ilHeaderContent),
+      angleBrackets(angleBrackets),
       ilHeader(ilHeader) {}
 
 CreateModuleConsumer::~CreateModuleConsumer() {
@@ -145,16 +173,19 @@ void CreateModuleConsumer::HandleTranslationUnit(ASTContext& ctx) {
   visitor.TraverseDecl(ctx.getTranslationUnitDecl());
 }
 
-CreateModuleAction::CreateModuleAction(std::string_view moduleName,
-                                       std::string_view output_dir,
-                                       std::string& moduleContent,
-                                       std::string& ilHeaderContent,
-                                       std::string_view nsFilter, bool ilHeader)
+CreateModuleAction::CreateModuleAction(
+    std::string_view moduleName, std::string_view output_dir,
+    std::string& moduleContent, std::string& ilHeaderContent,
+    std::string_view nsFilter,
+    std::vector<std::pair<std::string, std::string>> replacePaths,
+    bool angleBrackets, bool ilHeader)
     : moduleName(moduleName),
       output_dir(output_dir),
       moduleContent(moduleContent),
       ilHeaderContent(ilHeaderContent),
       nsFilter(nsFilter),
+      replacePaths(std::move(replacePaths)),
+      angleBrackets(angleBrackets),
       ilHeader(ilHeader) {}
 
 std::unique_ptr<ASTConsumer> CreateModuleAction::CreateASTConsumer(
@@ -163,13 +194,18 @@ std::unique_ptr<ASTConsumer> CreateModuleAction::CreateASTConsumer(
   auto modName = !moduleName.empty() ? moduleName : header_path.stem();
   return std::make_unique<CreateModuleConsumer>(
       ci, header_path, modName.generic_string(), moduleContent, ilHeaderContent,
-      nsFilter, ilHeader);
+      nsFilter, replacePaths, angleBrackets, ilHeader);
 }
 
 CreateModuleActionFactory::CreateModuleActionFactory(
     std::string_view nsFilter, std::string_view moduleName, size_t num_sources,
-    bool ilHeader)
-    : nsFilter(nsFilter), moduleName(moduleName), ilHeader(ilHeader) {
+    std::vector<std::pair<std::string, std::string>> replacePaths,
+    bool angleBrackets, bool ilHeader)
+    : nsFilter(nsFilter),
+      moduleName(moduleName),
+      replacePaths(std::move(replacePaths)),
+      angleBrackets(angleBrackets),
+      ilHeader(ilHeader) {
   moduleContents.resize(num_sources);
   ilHeaderContents.resize(num_sources);
 }
@@ -179,5 +215,6 @@ CreateModuleActionFactory::~CreateModuleActionFactory() {}
 std::unique_ptr<FrontendAction> CreateModuleActionFactory::create() {
   return std::make_unique<CreateModuleAction>(
       moduleName, output.getValue(), moduleContents[currSourceIdx],
-      ilHeaderContents[currSourceIdx], nsFilter, ilHeader);
+      ilHeaderContents[currSourceIdx], nsFilter, replacePaths, angleBrackets,
+      ilHeader);
 }
