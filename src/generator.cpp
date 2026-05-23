@@ -90,12 +90,12 @@ std::string ModuleWrapper::toString() const {
   }
 
   std::string content;
-  content += "module;\n#include ";
+  content += "module;\n\n#include ";
   if (angleBrackets)
     content += std::format("<{}>", path);
   else
     content += std::format("\"{}\"", path);
-  content += std::format("\nexport module {};\n", moduleName);
+  content += std::format("\n\nexport module {};\n\n", moduleName);
   content += "export {\n";
   content += topLevel.toString();
   content += "}\n";
