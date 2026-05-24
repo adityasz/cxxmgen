@@ -1,8 +1,8 @@
-import os
+from pathlib import Path
 
 import lit.formats
 
-config.name = "cmg"
+config.name = "cxxmgen"
 config.test_format = lit.formats.ShTest(True)
 config.suffixes = [".h"]
 config.excludes = ["Expected", "CMakeLists.txt"]
@@ -10,4 +10,4 @@ config.excludes = ["Expected", "CMakeLists.txt"]
 config.test_source_root = "@CMAKE_CURRENT_SOURCE_DIR@"
 config.test_exec_root = "@CMAKE_CURRENT_BINARY_DIR@"
 
-config.environment["PATH"] = "@CMG_BINARY_DIR@" + os.pathsep + config.environment.get("PATH", "")
+config.substitutions.append(("%cxxmgen", str(Path("@CMG_BINARY_DIR@") / "cxxmgen")))
