@@ -1,14 +1,12 @@
-find_package(GTest REQUIRED)
+find_program(LIT_TOOL NAMES lit REQUIRED)
 
-add_executable(CMGTest test_generator.cpp ${CMAKE_SOURCE_DIR}/src/generator.cpp)
-target_compile_definitions(CMGTest PRIVATE "TESTCASE_DIR=\"${CMAKE_SOURCE_DIR}/tests/cases\"")
-target_link_libraries(CMGTest
-    PRIVATE
-        GTest::gtest
-        GTest::gtest_main
-        clang-cpp
-        LLVM
+set(CMG_BINARY_DIR "${CMAKE_BINARY_DIR}/src")
+
+configure_file(lit.cfg.py.in lit.cfg.py @ONLY)
+
+add_custom_target(test-cmg
+    COMMAND ${LIT_TOOL} ${CMAKE_CURRENT_BINARY_DIR}
+    DEPENDS cmg
+    USES_TERMINAL
+    COMMENT "Running tests"
 )
-
-enable_testing()
-add_test(NAME CMGTest COMMAND test_cmg)
