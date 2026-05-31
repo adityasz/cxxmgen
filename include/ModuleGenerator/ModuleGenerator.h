@@ -139,7 +139,11 @@ public:
 	void export_using_name_declaration(const R &namespaces, std::string_view q_name);
 
 	template <typename T>
-	    requires(std::same_as<T, clang::FunctionDecl> || std::same_as<T, clang::TagDecl>)
+	    requires(
+	        std::same_as<T, clang::FunctionDecl>
+	        || std::same_as<T, clang::TagDecl>
+	        || std::same_as<T, clang::ClassTemplateDecl>
+	    )
 	bool is_interesting_definition(const T *decl) const;
 
 	void handle_specialization(const clang::NamedDecl *specialized_template) const;
@@ -161,9 +165,9 @@ public:
 	WALKUPFROM_DECL(VarTemplateSpecialization)
 	WALKUPFROM_DECL(Enum)
 	WALKUPFROM_DECL(CXXRecord)
+	WALKUPFROM_DECL(ClassTemplate)
 	WALKUPFROM_DECL(ClassTemplateSpecialization)
 	WALKUPFROM_DECL(Function)
-	WALKUPFROM_DECL(Template)
 	WALKUPFROM_DECL(Using)
 #undef WALKUPFROM_DECL
 };
@@ -180,7 +184,11 @@ void FindAllSymbolsVisitor::export_using_name_declaration(
 }
 
 template <typename T>
-    requires(std::same_as<T, clang::FunctionDecl> || std::same_as<T, clang::TagDecl>)
+    requires(
+        std::same_as<T, clang::FunctionDecl>
+        || std::same_as<T, clang::TagDecl>
+        || std::same_as<T, clang::ClassTemplateDecl>
+    )
 bool FindAllSymbolsVisitor::is_interesting_definition(const T *decl) const
 { return decl->isThisDeclarationADefinition() && sm.isInMainFile(decl->getLocation()); }
 

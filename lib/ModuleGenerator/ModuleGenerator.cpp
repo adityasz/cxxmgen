@@ -193,11 +193,14 @@ WALKUPFROM_DECL(CXXRecord, {
 		export_using_name_declaration(namespaces, q_name);
 })
 
+WALKUPFROM_DECL(ClassTemplate, {
+	if (is_interesting_definition(decl))
+		export_using_name_declaration(namespaces, q_name);
+})
+
 WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })
 
 WALKUPFROM_DECL(Function, {})
-
-WALKUPFROM_DECL(Template, {})
 
 WALKUPFROM_DECL(Using, {})
 
