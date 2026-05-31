@@ -2,41 +2,73 @@
 // RUN: split-file %s %t
 // RUN: cd %t
 //
-// RUN: %cxxmgen input.h --replace-path %t/ "" --name=M -- -std=c++26 -x c++-header
-// RUN: FileCheck expected.cppm < input.cppm
+// RUN: %cxxmgen foo.h --replace-path %t/ "" -- -std=c++26 -x c++-header
+// RUN: %cxxmgen bar.h --replace-path %t/ "" -- -std=c++26 -x c++-header
+// RUN: FileCheck foo_expected.cppm < foo.cppm
+// RUN: FileCheck bar_expected.cppm < bar.cppm
+//
+// RUN: %cc -std=c++26 %mod_flags --precompile foo.cppm
+// RUN: %cc -std=c++26 %mod_flags --precompile bar.cppm
+// RUN: %cc -std=c++26 %mod_flags main_header.cpp -o expected
+// RUN: %cc -std=c++26 %mod_flags main_module.cpp -o actual
+//
+// RUN: %diff <(./expected) <(./actual)
 
-//--- other.h
+//--- foo.h
 #pragma once
 
 class A {};
 
 template <typename T>
-class B {};
+struct B {
+	consteval const char *foo() { return "b"; }
+};
 
 template <typename T>
-class C {};
+class C {
+public:
+	consteval const char *foo() { return "c"; }
+};
 
-//--- input.h
+//--- bar.h
 #pragma once
 
-#include "other.h"
+#include "foo.h"
 
 class A;
 
 template <>
-class B<int> {};
+struct B<int> {
+	consteval const char *foo() { return "int"; }
+};
 
 template <typename T>
-class C<T *> {};
+class C<T *> {
+public:
+	consteval const char *foo() { return "T *"; }
+};
 
 class D {};
 
-//--- expected.cppm
+//--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
-// CHECK-NEXT: #include "input.h"
+// CHECK-NEXT: #include "foo.h"
 // CHECK-EMPTY:
-// CHECK-NEXT: export module M;
+// CHECK-NEXT: export module foo;
+// CHECK-EMPTY:
+// CHECK-NEXT: export {
+// CHECK-DAG: using ::A;
+// CHECK-DAG: using ::B;
+// CHECK-DAG: using ::C;
+// CHECK-NEXT: }
+
+//--- bar_expected.cppm
+// CHECK: module;
+// CHECK-EMPTY:
+// CHECK-NEXT: #include "bar.h"
+// CHECK-EMPTY:
+// CHECK-NEXT: export module bar;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
 // CHECK-NEXT: using ::D;
@@ -44,3 +76,24 @@ class D {};
 // CHECK-EMPTY:
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
+
+//--- main_header.cpp
+#include "foo.h"
+#include "bar.h"
+#include "main.inc"
+
+//--- main_module.cpp
+import foo;
+import bar;
+#include "main.inc"
+
+//--- main.inc
+import std;
+
+int main()
+{
+	std::apply(
+	    [](auto &&...s) { (std::println("{}", s), ...); },
+	    std::tuple{B<float>{}.foo(), B<int>{}.foo(), C<int>{}.foo(), C<int *>{}.foo()}
+	);
+}
