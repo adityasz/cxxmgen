@@ -14,8 +14,6 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -27,38 +25,32 @@ extern thread_local size_t curr_source_idx;
 
 extern llvm::cl::opt<std::string> output;
 
-namespace detail {
-struct StringHash {
-	using is_transparent = void;
-	[[nodiscard]] size_t operator()(const char *txt) const
-	{ return std::hash<std::string_view>{}(txt); }
-	[[nodiscard]] size_t operator()(std::string_view txt) const
-	{ return std::hash<std::string_view>{}(txt); }
-};
-} // namespace detail
+template <typename R>
+concept StringRefRange =
+    std::ranges::range<R>
+    && std::constructible_from<llvm::StringRef, std::ranges::range_reference_t<R>>;
+
+template <typename T>
+concept StringRefConstructible = std::constructible_from<llvm::StringRef, T>;
 
 struct NamespaceScope {
-	std::unordered_set<std::string> symbols;
-	std::unordered_map<std::string, NamespaceScope, detail::StringHash, std::equal_to<>>
-		namespace_scope_map;
+	llvm::StringSet<>               declarations;
+	llvm::StringMap<NamespaceScope> namespace_scope_map;
 
-	NamespaceScope &operator[](std::string_view name)
-	{
-		if (auto it = namespace_scope_map.find(name); it != namespace_scope_map.end())
-			return it->second;
-		auto [new_it, _] = namespace_scope_map.emplace(name, NamespaceScope{});
-		return new_it->second;
-	}
+	NamespaceScope &operator[](llvm::StringRef name);
 
-	template <std::ranges::range R>
-		requires std::constructible_from<std::string, std::ranges::range_reference_t<R>>
-	NamespaceScope &namespace_scope(const R &path)
+	template <StringRefRange R>
+	NamespaceScope &namespace_scope(const R &namespaces)
 	{
 		std::reference_wrapper curr = *this;
-		for (auto &&ns : path)
+		for (auto &&ns : namespaces)
 			curr = curr.get()[ns];
 		return curr;
 	}
+
+	template <StringRefConstructible... Declarations>
+	void add_declarations(Declarations &&...name_declaration)
+	{ (declarations.insert(std::forward<Declarations>(name_declaration)), ...); }
 
 	void write(std::string &content) const;
 };
@@ -70,10 +62,10 @@ class ModuleInterfaceGenerator {
 	std::string                                   &module_content;
 	std::string                                   &il_header_content;
 	std::span<std::pair<std::string, std::string>> replace_paths;
-	NamespaceScope                                 top_level_ns;
-	NamespaceScope                                 il_ns;
+	NamespaceScope                                 exported_global_ns;
+	NamespaceScope                                 il_global_ns;
+	llvm::StringSet<>                              declarations;
 	bool                                           use_angle_brackets;
-	bool                                           create_il_header;
 
 public:
 	ModuleInterfaceGenerator(
@@ -82,39 +74,132 @@ public:
 	    clang::DiagnosticsEngine                      &diags,
 	    std::string                                   &module_content,
 	    std::string                                   &il_header_content,
-	    std::span<std::pair<std::string, std::string>> replace_paths      = {},
-	    bool                                           use_angle_brackets = false,
-	    bool                                           create_il_header   = false
+	    std::span<std::pair<std::string, std::string>> replace_paths,
+	    bool                                           use_angle_brackets
 	);
 
 	~ModuleInterfaceGenerator();
 
-	void add_symbol(const clang::NamedDecl *decl);
+	template <bool internal_linkage = false, StringRefRange R, StringRefConstructible... Declarations>
+	void export_declarations(const R &namespaces, Declarations &&...declaration);
+
+	template <bool internal_linkage = false, StringRefRange R>
+	void export_declaration(const R &namespaces, llvm::StringRef declaration);
+
+	template <StringRefConstructible... Declarations>
+	void add_declarations(Declarations &&...declaration);
+
+	void add_declaration(llvm::StringRef declaration);
 
 	void write() const;
 };
 
+template <bool internal_linkage, StringRefRange R, StringRefConstructible... Declarations>
+void ModuleInterfaceGenerator::export_declarations(
+    const R &namespaces, Declarations &&...declaration
+)
+{
+	if constexpr (internal_linkage) {
+		il_global_ns.namespace_scope(namespaces)
+		    .add_declarations(std::forward<Declarations>(declaration)...);
+	} else {
+		exported_global_ns.namespace_scope(namespaces)
+		    .add_declarations(std::forward<Declarations>(declaration)...);
+	}
+}
+
+template <bool internal_linkage, StringRefRange R>
+void ModuleInterfaceGenerator::export_declaration(const R &namespaces, llvm::StringRef declaration)
+{ export_declarations<internal_linkage>(namespaces, declaration); }
+
+template <StringRefConstructible... Declarations>
+void ModuleInterfaceGenerator::add_declarations(Declarations &&...declaration)
+{ declarations.insert(std::forward<Declarations>(declaration)...); }
+
+inline void ModuleInterfaceGenerator::add_declaration(llvm::StringRef declaration)
+{ add_declarations(declaration); }
+
 class FindAllSymbolsVisitor : public clang::RecursiveASTVisitor<FindAllSymbolsVisitor> {
-	ModuleInterfaceGenerator &wrapper;
-	std::string_view          ns_filter;
+	ModuleInterfaceGenerator   &generator;
+	const clang::SourceManager &sm;
+	std::string_view            ns_filter;
+	bool                        skip_il; // anonymous namespaces always skipped
 
 public:
-	FindAllSymbolsVisitor(ModuleInterfaceGenerator &wrapper, std::string_view ns_filter);
+	FindAllSymbolsVisitor(
+	    ModuleInterfaceGenerator   &generator,
+	    const clang::SourceManager &sm,
+	    std::string_view            ns_filter,
+	    bool                        skip_il
+	);
 
 	bool TraverseDecl(clang::Decl *decl);
 
-#define VISIT_DECL(TYPE) bool Visit##TYPE##Decl(clang::TYPE##Decl *decl);
+	template <StringRefRange R>
+	void export_using_name_declaration(const R &namespaces, std::string_view q_name);
 
-	VISIT_DECL(Tag)
-	VISIT_DECL(TypedefName)
-	VISIT_DECL(Function)
-	VISIT_DECL(Var)
-	VISIT_DECL(Template)
-#undef VISIT_DECL
+	template <typename T>
+	    requires(std::same_as<T, clang::FunctionDecl> || std::same_as<T, clang::TagDecl>)
+	bool is_interesting_definition(const T *decl) const;
+
+	void handle_specialization(const clang::NamedDecl *specialized_template) const;
+
+	template <typename T>
+	    requires(
+	        std::same_as<T, clang::ClassTemplateSpecializationDecl>
+	        || std::same_as<T, clang::ClassTemplatePartialSpecializationDecl>
+	        || std::same_as<T, clang::VarTemplateSpecializationDecl>
+	        || std::same_as<T, clang::VarTemplatePartialSpecializationDecl>
+	    )
+	void handle_class_or_var_specialization(const T *decl);
+
+#define WALKUPFROM_DECL(TYPE) bool WalkUpFrom##TYPE##Decl(clang::TYPE##Decl *decl);
+
+	WALKUPFROM_DECL(NamespaceAlias)
+	WALKUPFROM_DECL(TypedefName)
+	WALKUPFROM_DECL(Var)
+	WALKUPFROM_DECL(VarTemplateSpecialization)
+	WALKUPFROM_DECL(Enum)
+	WALKUPFROM_DECL(CXXRecord)
+	WALKUPFROM_DECL(ClassTemplateSpecialization)
+	WALKUPFROM_DECL(Function)
+	WALKUPFROM_DECL(Template)
+	WALKUPFROM_DECL(Using)
+#undef WALKUPFROM_DECL
 };
 
+template <StringRefRange R>
+void FindAllSymbolsVisitor::export_using_name_declaration(
+    const R &namespaces, std::string_view q_name
+)
+{
+	if (namespaces.empty())
+		generator.export_declaration(namespaces, std::format("using ::{};", q_name));
+	else
+		generator.export_declaration(namespaces, std::format("using {};", q_name));
+}
+
+template <typename T>
+    requires(std::same_as<T, clang::FunctionDecl> || std::same_as<T, clang::TagDecl>)
+bool FindAllSymbolsVisitor::is_interesting_definition(const T *decl) const
+{ return decl->isThisDeclarationADefinition() && sm.isInMainFile(decl->getLocation()); }
+
+template <typename T>
+    requires(
+        std::same_as<T, clang::ClassTemplateSpecializationDecl>
+        || std::same_as<T, clang::ClassTemplatePartialSpecializationDecl>
+        || std::same_as<T, clang::VarTemplateSpecializationDecl>
+        || std::same_as<T, clang::VarTemplatePartialSpecializationDecl>
+    )
+void FindAllSymbolsVisitor::handle_class_or_var_specialization(const T *decl)
+{
+	auto specialized_template =
+	    decl->getSpecializedTemplate()->getTemplatedDecl()->getDefinition();
+	handle_specialization(specialized_template);
+}
+
 class CMGConsumer : public clang::ASTConsumer {
-	ModuleInterfaceGenerator wrapper;
+	ModuleInterfaceGenerator generator;
 	FindAllSymbolsVisitor    visitor;
 
 public:
@@ -125,9 +210,9 @@ public:
 	    std::string                                   &module_content,
 	    std::string                                   &il_header_content,
 	    std::string_view                               ns_filter,
-	    std::span<std::pair<std::string, std::string>> replace_paths      = {},
-	    bool                                           use_angle_brackets = false,
-	    bool                                           create_il_header   = false
+	    std::span<std::pair<std::string, std::string>> replace_paths,
+	    bool                                           use_angle_brackets,
+	    bool                                           skip_il
 	);
 
 	void HandleTranslationUnit(clang::ASTContext &ctx) override;
@@ -141,7 +226,7 @@ class CMGAction : public clang::ASTFrontendAction {
 	std::string_view                               ns_filter;
 	std::span<std::pair<std::string, std::string>> replace_paths;
 	bool                                           use_angle_brackets;
-	bool                                           create_il_header;
+	bool                                           skip_il;
 
 public:
 	CMGAction(
@@ -150,9 +235,9 @@ public:
 	    std::string                                   &module_content,
 	    std::string                                   &il_header_content,
 	    std::string_view                               ns_filter,
-	    std::span<std::pair<std::string, std::string>> replace_paths      = {},
-	    bool                                           use_angle_brackets = false,
-	    bool                                           create_il_header   = false
+	    std::span<std::pair<std::string, std::string>> replace_paths,
+	    bool                                           use_angle_brackets,
+	    bool                                           skip_il
 	);
 
 protected:

@@ -39,7 +39,7 @@ static llvm::cl::opt<bool> use_angle_brackets(
     llvm::cl::desc("Use angle brackets instead of quotes in include paths"),
     llvm::cl::cat(tool_category)
 );
-}  // namespace cmg
+}  // namespace cxxmgen
 
 using namespace clang;
 using namespace cxxmgen;

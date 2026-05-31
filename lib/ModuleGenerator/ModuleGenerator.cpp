@@ -3,11 +3,8 @@
 #include <clang/AST/ASTContext.h>
 #include <llvm/Support/raw_ostream.h>
 
-#include <deque>
 #include <format>
-#include <iterator>
 #include <ranges>
-#include <sstream>
 #include <utility>
 
 thread_local size_t cxxmgen::curr_source_idx = 0;
@@ -16,12 +13,14 @@ using namespace cxxmgen;
 using namespace clang;
 using namespace tooling;
 
+NamespaceScope &NamespaceScope::operator[](StringRef name) { return namespace_scope_map[name]; }
+
 void NamespaceScope::write(std::string &content) const
 {
-	for (const std::string &symbol : symbols)
-		content += std::format("{};\n", symbol);
+	for (const auto &decl : declarations)
+		content += std::format("{}\n", std::string_view(decl.getKey()));
 	for (const auto &[name, ns] : namespace_scope_map) {
-		content += "namespace " + name + " {\n";
+		content += std::format("namespace {} {{\n", std::string_view(name));
 		ns.write(content);
 		content += "}\n";
 	}
@@ -34,8 +33,7 @@ ModuleInterfaceGenerator::ModuleInterfaceGenerator(
     std::string                                   &module_content,
     std::string                                   &il_header_content,
     std::span<std::pair<std::string, std::string>> replace_paths,
-    bool                                           use_angle_brackets,
-    bool                                           create_il_header
+    bool                                           use_angle_brackets
 ) :
     header_path(std::move(header_path)),
     module_name(std::move(module_name)),
@@ -43,8 +41,7 @@ ModuleInterfaceGenerator::ModuleInterfaceGenerator(
     module_content(module_content),
     il_header_content(il_header_content),
     replace_paths(replace_paths),
-    use_angle_brackets(use_angle_brackets),
-    create_il_header(create_il_header)
+    use_angle_brackets(use_angle_brackets)
 {
 	for (const auto &[from, to] : replace_paths) {
 		if (from.empty()) {
@@ -64,38 +61,6 @@ ModuleInterfaceGenerator::ModuleInterfaceGenerator(
 
 ModuleInterfaceGenerator::~ModuleInterfaceGenerator() { write(); }
 
-void ModuleInterfaceGenerator::add_symbol(const NamedDecl *decl)
-{
-	if (decl == nullptr || !decl->isFirstDecl())
-		return;
-
-	auto                         qName = decl->getQualifiedNameAsString();
-	std::deque<std::string_view> qNameSplit;
-	for (const auto ns : std::views::split(qName, std::string_view("::"))) {
-		if (std::string_view nsSv(ns.begin(), ns.end()); nsSv != "(anonymous namespace)")
-			qNameSplit.emplace_back(nsSv);
-	}
-	const auto qNameNs = qNameSplit | std::views::take(qNameSplit.size() - 1);
-
-	if (decl->getLinkageInternal() == Linkage::Internal) {
-		if (create_il_header) {
-			auto &[symbols, _] = il_ns.namespace_scope(qNameNs);
-			std::string              symbol;
-			llvm::raw_string_ostream rso(symbol);
-			decl->print(rso);
-			symbols.emplace(symbol);
-		} else {
-			llvm::errs() << qName + " has internal linkage. Skipping.\n";
-		}
-	} else {
-		auto &[symbols, _] = top_level_ns.namespace_scope(qNameNs);
-		std::stringstream symbol;
-		std::ranges::copy(qNameNs, std::ostream_iterator<std::string_view>(symbol, "::"));
-		symbol << qNameSplit.back();
-		symbols.emplace("using " + symbol.str());
-	}
-}
-
 void ModuleInterfaceGenerator::write() const
 {
 	if (header_path.empty()) {
@@ -104,31 +69,54 @@ void ModuleInterfaceGenerator::write() const
 		));
 		return;
 	}
+
 	module_content += "module;\n\n#include ";
 	if (use_angle_brackets)
 		module_content += std::format("<{}>", header_path);
 	else
 		module_content += std::format("\"{}\"", header_path);
 	module_content += std::format("\n\nexport module {};\n\n", module_name);
+
 	module_content += "export {\n";
-	top_level_ns.write(module_content);
+	exported_global_ns.write(module_content);
 	module_content += "}\n";
-	if (create_il_header)
-		il_ns.write(il_header_content);
+
+	if (!declarations.empty()) {
+		module_content += "\n";
+		for (const auto &declaration : declarations)
+			module_content += std::format("{}\n", std::string_view(declaration.getKey()));
+	}
+
+	il_global_ns.write(il_header_content);
 }
 
 FindAllSymbolsVisitor::FindAllSymbolsVisitor(
-    ModuleInterfaceGenerator &wrapper, std::string_view ns_filter
+    ModuleInterfaceGenerator &generator,
+    const SourceManager      &sm,
+    std::string_view          ns_filter,
+    bool                      skip_il
 ) :
-    wrapper(wrapper),
-    ns_filter(ns_filter)
+    generator(generator),
+    sm(sm),
+    ns_filter(ns_filter),
+    skip_il(skip_il)
 {}
+
+void FindAllSymbolsVisitor::handle_specialization(const NamedDecl *specialized_template) const
+{
+	if (!sm.isInMainFile(specialized_template->getLocation())) {
+		if (auto st_q_name = specialized_template->getQualifiedNameAsString();
+		    st_q_name.contains("::")) {
+			generator.add_declaration(std::format("using {};", st_q_name));
+		} else {
+			generator.add_declaration(std::format("using ::{};", st_q_name));
+		}
+	}
+}
 
 bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 {
 	switch (decl->getKind()) {
-	case Decl::TranslationUnit:
-		return TraverseTranslationUnitDecl(static_cast<TranslationUnitDecl *>(decl));
 	case Decl::Namespace: return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
 	default:              break;
 	}
@@ -140,24 +128,80 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 			return false;                                                                         \
 		break;
 #include "clang/AST/DeclNodes.inc"
+
+	default: break;
 	}
 	return true;
 }
 
-#define VISIT_DECL(TYPE)                                                                          \
-	bool FindAllSymbolsVisitor::Visit##TYPE##Decl(TYPE##Decl *decl)                               \
+#define WALKUPFROM_DECL(TYPE, CODE)                                                               \
+	bool FindAllSymbolsVisitor::WalkUpFrom##TYPE##Decl(TYPE##Decl *decl)                          \
 	{                                                                                             \
-		if (!decl->isImplicit() && decl->getQualifiedNameAsString().contains(ns_filter))          \
-			wrapper.add_symbol(decl);                                                             \
+		if (decl->isImplicit() || !decl->getQualifiedNameAsString().contains(ns_filter))          \
+			return true;                                                                          \
+		auto                             q_name = decl->getQualifiedNameAsString();               \
+		SmallVector<std::string_view, 4> q_name_parts;                                            \
+		for (const auto &ns : std::views::split(q_name, std::string_view("::")))                  \
+			q_name_parts.emplace_back(ns);                                                        \
+		[[maybe_unused]] const auto namespaces = q_name_parts                                     \
+		                                         | std::views::take(q_name_parts.size() - 1);     \
+		CODE;                                                                                     \
 		return true;                                                                              \
 	}
 
-VISIT_DECL(Tag)
-VISIT_DECL(TypedefName)
-VISIT_DECL(Function)
-VISIT_DECL(Var)
-VISIT_DECL(Template)
-#undef VISIT_DECL
+WALKUPFROM_DECL(NamespaceAlias, {
+	if (sm.isInMainFile(decl->getLocation())) {
+		SmallString<64>           declaration;
+		llvm::raw_svector_ostream rso(declaration);
+		decl->print(rso);
+		declaration += ";";
+		generator.export_declaration(namespaces, declaration);
+	}
+})
+
+WALKUPFROM_DECL(TypedefName, {
+	if (sm.isInMainFile(decl->getLocation()))
+		export_using_name_declaration(namespaces, q_name);
+})
+
+WALKUPFROM_DECL(Var, {
+	if (!skip_il && decl->getLinkageInternal() == Linkage::Internal) {
+		SmallString<256>          declaration;
+		llvm::raw_svector_ostream rso(declaration);
+		decl->print(rso);
+		generator.export_declaration<true>(namespaces, declaration);
+	} else {
+		export_using_name_declaration(namespaces, q_name);
+	}
+})
+
+WALKUPFROM_DECL(VarTemplateSpecialization, { handle_class_or_var_specialization(decl); })
+
+WALKUPFROM_DECL(Enum, {
+	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
+		if (decl->getDeclName().isEmpty()) {
+			for (auto enumerator : decl->enumerators())
+				export_using_name_declaration(namespaces, enumerator->getQualifiedNameAsString());
+		} else {
+			export_using_name_declaration(namespaces, q_name);
+		}
+	}
+})
+
+WALKUPFROM_DECL(CXXRecord, {
+	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
+		export_using_name_declaration(namespaces, q_name);
+})
+
+WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })
+
+WALKUPFROM_DECL(Function, {})
+
+WALKUPFROM_DECL(Template, {})
+
+WALKUPFROM_DECL(Using, {})
+
+#undef WALKUPFROM_DECL
 
 CMGConsumer::CMGConsumer(
     const CompilerInstance                        &ci,
@@ -168,23 +212,22 @@ CMGConsumer::CMGConsumer(
     std::string_view                               ns_filter,
     std::span<std::pair<std::string, std::string>> replace_paths,
     bool                                           use_angle_brackets,
-    bool                                           create_il_header
+    bool                                           skip_il
 ) :
-    wrapper(
+    generator(
         path,
         std::move(module_name),
         ci.getDiagnostics(),
         module_content,
         il_header_content,
         replace_paths,
-        use_angle_brackets,
-        create_il_header
+        use_angle_brackets
     ),
-    visitor(wrapper, ns_filter)
+    visitor(generator, ci.getSourceManager(), ns_filter, skip_il)
 {}
 
 void CMGConsumer::HandleTranslationUnit(ASTContext &ctx)
-{ visitor.TraverseDecl(ctx.getTranslationUnitDecl()); }
+{ visitor.TraverseTranslationUnitDecl(ctx.getTranslationUnitDecl()); }
 
 CMGAction::CMGAction(
     std::string_view                               module_name,
@@ -194,7 +237,7 @@ CMGAction::CMGAction(
     std::string_view                               ns_filter,
     std::span<std::pair<std::string, std::string>> replace_paths,
     bool                                           use_angle_brackets,
-    bool                                           create_il_header
+    bool                                           skip_il
 ) :
     module_name(module_name),
     output_dir(output_dir),
@@ -203,7 +246,7 @@ CMGAction::CMGAction(
     ns_filter(ns_filter),
     replace_paths(replace_paths),
     use_angle_brackets(use_angle_brackets),
-    create_il_header(create_il_header)
+    skip_il(skip_il)
 {}
 
 std::unique_ptr<ASTConsumer> CMGAction::CreateASTConsumer(CompilerInstance &ci, StringRef path)
@@ -218,7 +261,7 @@ std::unique_ptr<ASTConsumer> CMGAction::CreateASTConsumer(CompilerInstance &ci, 
 	    ns_filter,
 	    replace_paths,
 	    use_angle_brackets,
-	    create_il_header
+	    skip_il
 	);
 }
 
@@ -252,6 +295,6 @@ std::unique_ptr<FrontendAction> CMGActionFactory::create()
 	    ns_filter,
 	    replace_paths,
 	    use_angle_brackets,
-	    create_il_header
+	    !create_il_header
 	);
 }
