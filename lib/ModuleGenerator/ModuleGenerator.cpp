@@ -180,6 +180,11 @@ WALKUPFROM_DECL(Var, {
 	}
 })
 
+WALKUPFROM_DECL(VarTemplate, {
+	if (sm.isInMainFile(decl->getLocation()))
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+})
+
 WALKUPFROM_DECL(VarTemplateSpecialization, { handle_class_or_var_specialization(decl); })
 
 WALKUPFROM_DECL(Enum, {

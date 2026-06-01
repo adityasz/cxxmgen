@@ -165,6 +165,7 @@ public:
 	WALKUPFROM_DECL(NamespaceAlias)
 	WALKUPFROM_DECL(TypedefName)
 	WALKUPFROM_DECL(Var)
+	WALKUPFROM_DECL(VarTemplate)
 	WALKUPFROM_DECL(VarTemplateSpecialization)
 	WALKUPFROM_DECL(Enum)
 	WALKUPFROM_DECL(CXXRecord)
