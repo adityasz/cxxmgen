@@ -212,6 +212,17 @@ WALKUPFROM_DECL(ClassTemplate, {
 
 WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })
 
+WALKUPFROM_DECL(CXXDeductionGuide, {
+	if (auto *template_decl = decl->getDeducedTemplate()) {
+		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
+			if (const auto *first_template_decl = redecl_template->getFirstDecl();
+			    !sm.isInMainFile(first_template_decl->getLocation())) {
+				handle_specialization(first_template_decl);
+			}
+		}
+	}
+})
+
 WALKUPFROM_DECL(Function, {
 	if (auto *primary_template = decl->getPrimaryTemplate()) {
 		if (const auto *first_template_decl = primary_template->getFirstDecl();
@@ -224,7 +235,9 @@ WALKUPFROM_DECL(Function, {
 })
 
 WALKUPFROM_DECL(FunctionTemplate, {
-	if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
+	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(decl->getTemplatedDecl()))
+		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
+	else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
 		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
 

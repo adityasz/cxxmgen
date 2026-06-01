@@ -171,6 +171,7 @@ public:
 	WALKUPFROM_DECL(CXXRecord)
 	WALKUPFROM_DECL(ClassTemplate)
 	WALKUPFROM_DECL(ClassTemplateSpecialization)
+	WALKUPFROM_DECL(CXXDeductionGuide)
 	WALKUPFROM_DECL(Function)
 	WALKUPFROM_DECL(FunctionTemplate)
 	WALKUPFROM_DECL(Concept)
