@@ -191,10 +191,11 @@ WALKUPFROM_DECL(VarTemplateSpecialization, { handle_class_or_var_specialization(
 WALKUPFROM_DECL(Enum, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
 		if (decl->getDeclName().isEmpty()) {
-			for (auto enumerator : decl->enumerators())
+			for (auto enumerator : decl->enumerators()) {
 				export_using_name_declaration(
 				    enclosing_namespace_specifier, enumerator->getQualifiedNameAsString()
 				);
+			}
 		} else {
 			export_using_name_declaration(enclosing_namespace_specifier, q_name);
 		}
@@ -205,6 +206,8 @@ WALKUPFROM_DECL(CXXRecord, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
 		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
+
+WALKUPFROM_DECL(CXXMethod, { handle_specialization(decl->getParent()); })
 
 WALKUPFROM_DECL(ClassTemplate, {
 	if (is_interesting_definition(decl))

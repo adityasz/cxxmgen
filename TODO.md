@@ -19,6 +19,10 @@
     - def Declarator : DeclNode<Value, "declarators", 1>;
       - [x] def Function : DeclNode<Declarator, "functions">, DeclContext;
         - [x] def CXXDeductionGuide : DeclNode<Function>;
+        - [x] def CXXMethod : DeclNode<Function>;
+          - [x] def CXXConstructor : DeclNode<CXXMethod>;
+          - [x] def CXXDestructor : DeclNode<CXXMethod>;
+          - [x] def CXXConversion : DeclNode<CXXMethod>;
       - [x] def Var : DeclNode<Declarator, "variables">;
         - [x] def VarTemplateSpecialization : DeclNode<Var>;
           - [x] def VarTemplatePartialSpecialization

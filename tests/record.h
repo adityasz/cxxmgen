@@ -19,7 +19,21 @@
 //--- foo.h
 #pragma once
 
-class A {};
+struct A1 {
+	void a();
+};
+
+struct A2 {
+	A2();
+};
+
+struct A3 {
+	~A3();
+};
+
+struct A4 {
+	operator int() const;
+};
 
 template <typename T>
 struct B {
@@ -59,7 +73,10 @@ struct W {
 
 #include "foo.h"
 
-class A;
+inline void A1::a() {}
+inline A2::A2() {}
+inline A3::~A3() {}
+inline A4::operator int() const { return 0; }
 
 template <>
 struct B<int> {
@@ -86,7 +103,10 @@ W(Y) -> W<int>;
 // CHECK-NEXT: export module foo;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-DAG: using ::A;
+// CHECK-DAG: using ::A1;
+// CHECK-DAG: using ::A2;
+// CHECK-DAG: using ::A3;
+// CHECK-DAG: using ::A4;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
 // CHECK-DAG: using ::X;
@@ -105,6 +125,10 @@ W(Y) -> W<int>;
 // CHECK-NEXT: using ::D;
 // CHECK-NEXT: }
 // CHECK-EMPTY:
+// CHECK-DAG: using ::A1;
+// CHECK-DAG: using ::A2;
+// CHECK-DAG: using ::A3;
+// CHECK-DAG: using ::A4;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
 // CHECK-DAG: using ::Z;
@@ -122,6 +146,9 @@ import std;
 
 int main()
 {
+	A1{}.a();
+	A2 a2{};
+	A3 a3{};
 	std::apply(
 	    [](auto &&...s) { (std::println("{}", s), ...); },
 	    std::tuple{

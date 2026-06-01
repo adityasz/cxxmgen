@@ -169,6 +169,7 @@ public:
 	WALKUPFROM_DECL(VarTemplateSpecialization)
 	WALKUPFROM_DECL(Enum)
 	WALKUPFROM_DECL(CXXRecord)
+	WALKUPFROM_DECL(CXXMethod)
 	WALKUPFROM_DECL(ClassTemplate)
 	WALKUPFROM_DECL(ClassTemplateSpecialization)
 	WALKUPFROM_DECL(CXXDeductionGuide)
@@ -184,14 +185,15 @@ void FindAllSymbolsVisitor::export_using_name_declaration(
     const R &enclosing_namespace_specifier, std::string_view q_name
 )
 {
-	if (enclosing_namespace_specifier.empty())
+	if (enclosing_namespace_specifier.empty()) {
 		generator.export_declaration(
 		    enclosing_namespace_specifier, std::format("using ::{};", q_name)
 		);
-	else
+	} else {
 		generator.export_declaration(
 		    enclosing_namespace_specifier, std::format("using {};", q_name)
 		);
+	}
 }
 
 template <typename T>
