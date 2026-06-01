@@ -30,10 +30,19 @@ inline constinit int h = 4;
 constexpr int i = 5;
 static int j = 6;
 static thread_local int k = 7;
+
+template <typename T>
+inline T x = T(3.141);
 //--- bar.h
 #pragma once
 
 #include "foo.h"
+
+template <>
+inline int x<int> = 5;
+
+template <typename T>
+inline T *x<T *> = &a;
 //--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -50,6 +59,7 @@ static thread_local int k = 7;
 // CHECK-DAG: using ::f;
 // CHECK-DAG: using ::g;
 // CHECK-DAG: using ::h;
+// CHECK-DAG: using ::x;
 // CHECK-NEXT: }
 //--- bar_expected.cppm
 // CHECK: module;
@@ -60,6 +70,8 @@ static thread_local int k = 7;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
 // CHECK-NEXT: }
+// CHECK-EMPTY:
+// CHECK-NEXT: using ::x;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
@@ -77,12 +89,15 @@ int d_val = 30;
 int &d = d_val;
 int e[5] = {1, 2, 3, 4, 5};
 
+template <>
+double x<double> = 5.5;
+
 int main()
 {
 	std::apply(
 	    [](auto &&...x) { (std::println("{}", x), ...); },
 	    std::tuple{
-	        a, b, c, d, e[2], f, g, h
+	        a, b, c, d, e[2], f, g, h, x<float>, x<long long>, x<int>, *x<int *>, x<double>
 	    }
 	);
 }
