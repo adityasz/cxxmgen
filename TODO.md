@@ -28,7 +28,7 @@
       - [x] def FunctionTemplate : DeclNode<RedeclarableTemplate>;
       - [x] def ClassTemplate : DeclNode<RedeclarableTemplate>;
       - [x] def VarTemplate : DeclNode<RedeclarableTemplate>;
-      - [ ] def TypeAliasTemplate : DeclNode<RedeclarableTemplate>;
+      - [x] def TypeAliasTemplate : DeclNode<RedeclarableTemplate>;
     - [x] def Concept : DeclNode<Template>;
   - def BaseUsing : DeclNode<Named, "", 1>;
     - [-] def Using : DeclNode<BaseUsing>;
