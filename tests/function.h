@@ -21,6 +21,29 @@
 
 template <int N>
 int f() { return N; }
+
+struct X {
+	using value_type = int;
+	int x() const { return 1; }
+};
+
+struct Y {
+	int y() const { return 2; }
+};
+
+template <typename T>
+struct A {
+	T value;
+
+	template <typename U>
+	A(U u) : value(u.x()) {}
+};
+
+template <typename T>
+struct B {
+	T value;
+	B(Y i) : value(i.y()) {}
+};
 //--- bar.h
 #pragma once
 
@@ -34,6 +57,11 @@ int g() { return N; }
 
 template <>
 inline int g<0>() { return 1; }
+
+template <typename U>
+A(U) -> A<typename U::value_type>;
+
+B(Y) -> B<int>;
 //--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -42,7 +70,11 @@ inline int g<0>() { return 1; }
 // CHECK-NEXT: export module foo;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-NEXT: using ::f;
+// CHECK-DAG: using ::f;
+// CHECK-DAG: using ::X;
+// CHECK-DAG: using ::Y;
+// CHECK-DAG: using ::A;
+// CHECK-DAG: using ::B;
 // CHECK-NEXT: }
 //--- bar_expected.cppm
 // CHECK: module;
@@ -52,10 +84,12 @@ inline int g<0>() { return 1; }
 // CHECK-NEXT: export module bar;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-NEXT: using ::g;
+// CHECK-DAG: using ::g;
 // CHECK-NEXT: }
 // CHECK-EMPTY:
-// CHECK-NEXT: using ::f;
+// CHECK-DAG: using ::f;
+// CHECK-DAG: using ::A;
+// CHECK-DAG: using ::B;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
@@ -72,4 +106,6 @@ int main() {
 	std::println("{}", f<1>());
 	std::println("{}", g<0>());
 	std::println("{}", g<1>());
+	std::println("{}", A{X{}}.value);
+	std::println("{}", B{Y{}}.value);
 }
