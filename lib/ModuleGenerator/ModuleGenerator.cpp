@@ -233,8 +233,12 @@ WALKUPFROM_DECL(Function, {
 		    !sm.isInMainFile(first_template_decl->getLocation())) {
 			handle_specialization(first_template_decl);
 		}
-	} else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl()) {
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+	} else if (sm.isInMainFile(decl->getLocation())) {
+		if (decl->isFirstDecl())
+			export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		else if (decl->isThisDeclarationADefinition())
+			handle_specialization(decl->getFirstDecl());
+		// the declaration defining the function is in the main file; super ugly code
 	}
 })
 

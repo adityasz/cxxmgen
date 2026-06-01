@@ -80,7 +80,11 @@ inline A2::A2() {}
 inline A3::~A3() {}
 inline A4::operator int() const { return 0; }
 
-inline int operator+(A1 a1, A2 a2) { return  0; }
+// Even if `using ::operator+` is not added to the module purview, this
+// definition is not discarded by clang 22.1. I do not know why, since
+// this does not seem to be decl-reachable from any declaration in
+// bar_expected.cppm once that using-declaration is removed.
+inline int operator+(A1 a1, A2 a2) { return 0; }
 
 template <>
 struct B<int> {
@@ -134,6 +138,7 @@ W(Y) -> W<int>;
 // CHECK-DAG: using ::A2;
 // CHECK-DAG: using ::A3;
 // CHECK-DAG: using ::A4;
+// CHECK-DAG: using ::operator+;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
 // CHECK-DAG: using ::Z;
