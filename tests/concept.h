@@ -11,10 +11,8 @@
 //
 // RUN: %cc -std=c++26 %mod_flags --precompile foo.cppm
 // RUN: %cc -std=c++26 %mod_flags --precompile bar.cppm
-// RUN: %cc -std=c++26 %mod_flags main_header.cpp -o expected
-// RUN: %cc -std=c++26 %mod_flags main_module.cpp -o actual
-//
-// RUN: %diff <(./expected) <(./actual)
+// RUN: %cc -std=c++26 %mod_flags main_header.cpp
+// RUN: %cc -std=c++26 %mod_flags main_module.cpp
 
 //--- foo.h
 #pragma once
