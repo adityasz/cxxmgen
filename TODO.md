@@ -42,7 +42,6 @@
 - [?] def ImplicitConceptSpecialization : DeclNode<Decl>;
 
 Informal
-- [ ] Operator crap
 - [ ] Static member variable init
 - [ ] Friends
 

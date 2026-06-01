@@ -68,6 +68,8 @@ struct W {
 	T value;
 	W(Y i) : value(i.y()) {}
 };
+
+int operator+(A1 a1, A2 a2);
 //--- bar.h
 #pragma once
 
@@ -77,6 +79,8 @@ inline void A1::a() {}
 inline A2::A2() {}
 inline A3::~A3() {}
 inline A4::operator int() const { return 0; }
+
+inline int operator+(A1 a1, A2 a2) { return  0; }
 
 template <>
 struct B<int> {
@@ -107,6 +111,7 @@ W(Y) -> W<int>;
 // CHECK-DAG: using ::A2;
 // CHECK-DAG: using ::A3;
 // CHECK-DAG: using ::A4;
+// CHECK-DAG: using ::operator+;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
 // CHECK-DAG: using ::X;
@@ -152,6 +157,7 @@ int main()
 	std::apply(
 	    [](auto &&...s) { (std::println("{}", s), ...); },
 	    std::tuple{
+	        A1{} + A2{},
 	        B<float>{}.foo(),
 	        B<int>{}.foo(),
 	        C<int>{}.foo(),
