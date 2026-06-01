@@ -212,9 +212,26 @@ WALKUPFROM_DECL(ClassTemplate, {
 
 WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })
 
-WALKUPFROM_DECL(Function, {})
+WALKUPFROM_DECL(Function, {
+	if (auto *primary_template = decl->getPrimaryTemplate()) {
+		if (const auto *first_template_decl = primary_template->getFirstDecl();
+		    !sm.isInMainFile(first_template_decl->getLocation())) {
+			handle_specialization(first_template_decl);
+		}
+	} else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl()) {
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+	}
+})
 
-WALKUPFROM_DECL(Using, {})
+WALKUPFROM_DECL(FunctionTemplate, {
+	if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+})
+
+WALKUPFROM_DECL(Concept, {
+	if (sm.isInMainFile(decl->getLocation()))
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+})
 
 #undef WALKUPFROM_DECL
 

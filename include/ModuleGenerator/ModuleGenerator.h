@@ -172,7 +172,8 @@ public:
 	WALKUPFROM_DECL(ClassTemplate)
 	WALKUPFROM_DECL(ClassTemplateSpecialization)
 	WALKUPFROM_DECL(Function)
-	WALKUPFROM_DECL(Using)
+	WALKUPFROM_DECL(FunctionTemplate)
+	WALKUPFROM_DECL(Concept)
 #undef WALKUPFROM_DECL
 };
 
