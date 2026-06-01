@@ -129,6 +129,7 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 		break;
 #include "clang/AST/DeclNodes.inc"
 
+
 	default: break;
 	}
 	return true;
@@ -140,11 +141,11 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 		if (decl->isImplicit() || !decl->getQualifiedNameAsString().contains(ns_filter))          \
 			return true;                                                                          \
 		auto                             q_name = decl->getQualifiedNameAsString();               \
-		SmallVector<std::string_view, 4> q_name_parts;                                            \
+		SmallVector<std::string_view, 4> nested_name_specifier;                                            \
 		for (const auto &ns : std::views::split(q_name, std::string_view("::")))                  \
-			q_name_parts.emplace_back(ns);                                                        \
-		[[maybe_unused]] const auto namespaces = q_name_parts                                     \
-		                                         | std::views::take(q_name_parts.size() - 1);     \
+			nested_name_specifier.emplace_back(ns);                                                        \
+		[[maybe_unused]] const auto enclosing_namespace_specifier =                               \
+		    nested_name_specifier | std::views::take(nested_name_specifier.size() - 1);                             \
 		CODE;                                                                                     \
 		return true;                                                                              \
 	}
@@ -155,23 +156,25 @@ WALKUPFROM_DECL(NamespaceAlias, {
 		llvm::raw_svector_ostream rso(declaration);
 		decl->print(rso);
 		declaration += ";";
-		generator.export_declaration(namespaces, declaration);
+		generator.export_declaration(enclosing_namespace_specifier, declaration);
 	}
 })
 
 WALKUPFROM_DECL(TypedefName, {
 	if (sm.isInMainFile(decl->getLocation()))
-		export_using_name_declaration(namespaces, q_name);
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(Var, {
-	if (!skip_il && decl->getLinkageInternal() == Linkage::Internal) {
-		SmallString<256>          declaration;
-		llvm::raw_svector_ostream rso(declaration);
-		decl->print(rso);
-		generator.export_declaration<true>(namespaces, declaration);
-	} else {
-		export_using_name_declaration(namespaces, q_name);
+	if (sm.isInMainFile(decl->getLocation())) {
+		if (!skip_il && decl->getLinkageInternal() == Linkage::Internal) {
+			SmallString<256>          declaration;
+			llvm::raw_svector_ostream rso(declaration);
+			decl->print(rso);
+			generator.export_declaration<true>(enclosing_namespace_specifier, declaration);
+		} else {
+			export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		}
 	}
 })
 
@@ -181,21 +184,23 @@ WALKUPFROM_DECL(Enum, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
 		if (decl->getDeclName().isEmpty()) {
 			for (auto enumerator : decl->enumerators())
-				export_using_name_declaration(namespaces, enumerator->getQualifiedNameAsString());
+				export_using_name_declaration(
+				    enclosing_namespace_specifier, enumerator->getQualifiedNameAsString()
+				);
 		} else {
-			export_using_name_declaration(namespaces, q_name);
+			export_using_name_declaration(enclosing_namespace_specifier, q_name);
 		}
 	}
 })
 
 WALKUPFROM_DECL(CXXRecord, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
-		export_using_name_declaration(namespaces, q_name);
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(ClassTemplate, {
 	if (is_interesting_definition(decl))
-		export_using_name_declaration(namespaces, q_name);
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })

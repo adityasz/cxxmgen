@@ -40,17 +40,17 @@ struct NamespaceScope {
 	NamespaceScope &operator[](llvm::StringRef name);
 
 	template <StringRefRange R>
-	NamespaceScope &namespace_scope(const R &namespaces)
+	NamespaceScope &namespace_scope(const R &nested_name_specifier)
 	{
 		std::reference_wrapper curr = *this;
-		for (auto &&ns : namespaces)
+		for (auto &&ns : nested_name_specifier)
 			curr = curr.get()[ns];
 		return curr;
 	}
 
 	template <StringRefConstructible... Declarations>
-	void add_declarations(Declarations &&...name_declaration)
-	{ (declarations.insert(std::forward<Declarations>(name_declaration)), ...); }
+	void add_declarations(Declarations &&...declaration)
+	{ (declarations.insert(std::forward<Declarations>(declaration)), ...); }
 
 	void write(std::string &content) const;
 };
@@ -81,10 +81,11 @@ public:
 	~ModuleInterfaceGenerator();
 
 	template <bool internal_linkage = false, StringRefRange R, StringRefConstructible... Declarations>
-	void export_declarations(const R &namespaces, Declarations &&...declaration);
+	void
+	export_declarations(const R &enclosing_namespace_specifier, Declarations &&...declaration);
 
 	template <bool internal_linkage = false, StringRefRange R>
-	void export_declaration(const R &namespaces, llvm::StringRef declaration);
+	void export_declaration(const R &enclosing_namespace_specifier, llvm::StringRef declaration);
 
 	template <StringRefConstructible... Declarations>
 	void add_declarations(Declarations &&...declaration);
@@ -96,21 +97,23 @@ public:
 
 template <bool internal_linkage, StringRefRange R, StringRefConstructible... Declarations>
 void ModuleInterfaceGenerator::export_declarations(
-    const R &namespaces, Declarations &&...declaration
+    const R &enclosing_namespace_specifier, Declarations &&...declaration
 )
 {
 	if constexpr (internal_linkage) {
-		il_global_ns.namespace_scope(namespaces)
+		il_global_ns.namespace_scope(enclosing_namespace_specifier)
 		    .add_declarations(std::forward<Declarations>(declaration)...);
 	} else {
-		exported_global_ns.namespace_scope(namespaces)
+		exported_global_ns.namespace_scope(enclosing_namespace_specifier)
 		    .add_declarations(std::forward<Declarations>(declaration)...);
 	}
 }
 
 template <bool internal_linkage, StringRefRange R>
-void ModuleInterfaceGenerator::export_declaration(const R &namespaces, llvm::StringRef declaration)
-{ export_declarations<internal_linkage>(namespaces, declaration); }
+void ModuleInterfaceGenerator::export_declaration(
+    const R &enclosing_namespace_specifier, llvm::StringRef declaration
+)
+{ export_declarations<internal_linkage>(enclosing_namespace_specifier, declaration); }
 
 template <StringRefConstructible... Declarations>
 void ModuleInterfaceGenerator::add_declarations(Declarations &&...declaration)
@@ -136,7 +139,8 @@ public:
 	bool TraverseDecl(clang::Decl *decl);
 
 	template <StringRefRange R>
-	void export_using_name_declaration(const R &namespaces, std::string_view q_name);
+	void
+	export_using_name_declaration(const R &enclosing_namespace_specifier, std::string_view q_name);
 
 	template <typename T>
 	    requires(
@@ -158,7 +162,6 @@ public:
 	void handle_class_or_var_specialization(const T *decl);
 
 #define WALKUPFROM_DECL(TYPE) bool WalkUpFrom##TYPE##Decl(clang::TYPE##Decl *decl);
-
 	WALKUPFROM_DECL(NamespaceAlias)
 	WALKUPFROM_DECL(TypedefName)
 	WALKUPFROM_DECL(Var)
@@ -174,13 +177,17 @@ public:
 
 template <StringRefRange R>
 void FindAllSymbolsVisitor::export_using_name_declaration(
-    const R &namespaces, std::string_view q_name
+    const R &enclosing_namespace_specifier, std::string_view q_name
 )
 {
-	if (namespaces.empty())
-		generator.export_declaration(namespaces, std::format("using ::{};", q_name));
+	if (enclosing_namespace_specifier.empty())
+		generator.export_declaration(
+		    enclosing_namespace_specifier, std::format("using ::{};", q_name)
+		);
 	else
-		generator.export_declaration(namespaces, std::format("using {};", q_name));
+		generator.export_declaration(
+		    enclosing_namespace_specifier, std::format("using {};", q_name)
+		);
 }
 
 template <typename T>
