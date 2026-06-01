@@ -175,6 +175,7 @@ public:
 	WALKUPFROM_DECL(Function)
 	WALKUPFROM_DECL(FunctionTemplate)
 	WALKUPFROM_DECL(Concept)
+	WALKUPFROM_DECL(TypeAliasTemplate)
 #undef WALKUPFROM_DECL
 };
 

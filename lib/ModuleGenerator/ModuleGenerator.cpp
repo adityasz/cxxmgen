@@ -246,6 +246,11 @@ WALKUPFROM_DECL(Concept, {
 		export_using_name_declaration(enclosing_namespace_specifier, q_name);
 })
 
+WALKUPFROM_DECL(TypeAliasTemplate, {
+	if (sm.isInMainFile(decl->getLocation()))
+		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+})
+
 #undef WALKUPFROM_DECL
 
 CMGConsumer::CMGConsumer(
