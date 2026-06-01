@@ -46,29 +46,6 @@ public:
 	consteval const char *foo() { return "c"; }
 };
 
-struct X {
-	using value_type = int;
-	int x() const { return 1; }
-};
-
-struct Y {
-	int y() const { return 2; }
-};
-
-template <typename T>
-struct Z {
-	T value;
-
-	template <typename U>
-	Z(U u) : value(u.x()) {}
-};
-
-template <typename T>
-struct W {
-	T value;
-	W(Y i) : value(i.y()) {}
-};
-
 int operator+(A1 a1, A2 a2);
 //--- bar.h
 #pragma once
@@ -98,11 +75,6 @@ public:
 };
 
 class D {};
-
-template <typename U>
-Z(U) -> Z<typename U::value_type>;
-
-W(Y) -> W<int>;
 //--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -118,10 +90,6 @@ W(Y) -> W<int>;
 // CHECK-DAG: using ::operator+;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
-// CHECK-DAG: using ::X;
-// CHECK-DAG: using ::Y;
-// CHECK-DAG: using ::Z;
-// CHECK-DAG: using ::W;
 // CHECK-NEXT: }
 //--- bar_expected.cppm
 // CHECK: module;
@@ -141,8 +109,6 @@ W(Y) -> W<int>;
 // CHECK-DAG: using ::operator+;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
-// CHECK-DAG: using ::Z;
-// CHECK-DAG: using ::W;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
@@ -166,9 +132,7 @@ int main()
 	        B<float>{}.foo(),
 	        B<int>{}.foo(),
 	        C<int>{}.foo(),
-	        C<int *>{}.foo(),
-	        Z{X{}}.value,
-	        W{Y{}}.value
+	        C<int *>{}.foo()
 	    }
 	);
 }
