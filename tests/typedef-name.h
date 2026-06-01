@@ -7,6 +7,8 @@
 //
 // RUN: FileCheck bar_expected.cppm < bar.cppm
 // RUN: FileCheck foo_expected.cppm < foo.cppm
+// RUN: %check_line_count foo_expected.cppm foo.cppm
+// RUN: %check_line_count bar_expected.cppm bar.cppm
 //
 // RUN: %cc -std=c++26 %mod_flags --precompile foo.cppm
 // RUN: %cc -std=c++26 %mod_flags --precompile bar.cppm
@@ -24,7 +26,6 @@ namespace B = A;
 class C {};
 typedef C C1;
 using C2 = C;
-
 //--- bar.h
 #pragma once
 
@@ -46,7 +47,6 @@ namespace X2 = X1;
 } // namespace X
 
 namespace Y = X;
-
 //--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -60,7 +60,6 @@ namespace Y = X;
 // CHECK-DAG:  using ::C2;
 // CHECK-DAG:  namespace B = A;
 // CHECK-NEXT: }
-
 //--- bar_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -79,17 +78,14 @@ namespace Y = X;
 // CHECK-NEXT: }
 // CHECK-NEXT: }
 // CHECK-NEXT: }
-
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
 #include "main.inc"
-
 //--- main_module.cpp
 import foo;
 import bar;
 #include "main.inc"
-
 //--- main.inc
 import std;
 

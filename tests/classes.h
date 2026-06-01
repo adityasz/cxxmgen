@@ -6,6 +6,8 @@
 // RUN: %cxxmgen bar.h --replace-path %t/ "" -- -std=c++26 -x c++-header
 // RUN: FileCheck foo_expected.cppm < foo.cppm
 // RUN: FileCheck bar_expected.cppm < bar.cppm
+// RUN: %check_line_count foo_expected.cppm foo.cppm
+// RUN: %check_line_count bar_expected.cppm bar.cppm
 //
 // RUN: %cc -std=c++26 %mod_flags --precompile foo.cppm
 // RUN: %cc -std=c++26 %mod_flags --precompile bar.cppm
@@ -29,7 +31,6 @@ class C {
 public:
 	consteval const char *foo() { return "c"; }
 };
-
 //--- bar.h
 #pragma once
 
@@ -49,7 +50,6 @@ public:
 };
 
 class D {};
-
 //--- foo_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -62,7 +62,6 @@ class D {};
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
 // CHECK-NEXT: }
-
 //--- bar_expected.cppm
 // CHECK: module;
 // CHECK-EMPTY:
@@ -76,17 +75,14 @@ class D {};
 // CHECK-EMPTY:
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
-
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
 #include "main.inc"
-
 //--- main_module.cpp
 import foo;
 import bar;
 #include "main.inc"
-
 //--- main.inc
 import std;
 

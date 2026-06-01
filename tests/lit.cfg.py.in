@@ -12,8 +12,12 @@ config.test_exec_root = "@CMAKE_CURRENT_BINARY_DIR@"
 
 config.substitutions.append(("%cxxmgen", str(Path("@CMG_BINARY_DIR@") / "cxxmgen")))
 config.substitutions.append(("%diff", "@DIFF_COMMAND@"))
+config.substitutions.append(
+    ("%check_line_count", str(Path("@CMAKE_CURRENT_SOURCE_DIR@") / "check_line_count.sh")))
 
 # TODO: support gcc in tests (compile commands are very different)
-# config.substitutions.append(("%cc", "@CMAKE_CXX_COMPILER@"))
-config.substitutions.append(("%cc", "clang++ -stdlib=libc++"))
-config.substitutions.append(("%mod_flags", "-fmodules -fprebuilt-module-path=@CMAKE_CURRENT_BINARY_DIR@ -fprebuilt-module-path=."))
+config.substitutions.append(("%cc", "@CMAKE_CXX_COMPILER@ -stdlib=libc++"))
+config.substitutions.append((
+    "%mod_flags",
+    "-fmodules -fprebuilt-module-path=@CMAKE_CURRENT_BINARY_DIR@ -fprebuilt-module-path=."
+))
