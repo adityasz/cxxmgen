@@ -117,8 +117,9 @@ void FindAllSymbolsVisitor::handle_specialization(const NamedDecl *specialized_t
 bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 {
 	switch (decl->getKind()) {
-	case Decl::Namespace: return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
-	default:              break;
+	case Decl::Namespace:   return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
+	case Decl::LinkageSpec: return TraverseLinkageSpecDecl(static_cast<LinkageSpecDecl *>(decl));
+	default:                break;
 	}
 	switch (decl->getKind()) {
 #define ABSTRACT_DECL(DECL)

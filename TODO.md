@@ -34,7 +34,7 @@
     - [-] def Using : DeclNode<BaseUsing>;
     - [-] def UsingEnum : DeclNode<BaseUsing>;
   - [-] def UnresolvedUsingIfExists : DeclNode<Named>;
-- [ ] def LinkageSpec : DeclNode<Decl>, DeclContext;
+- [x] def LinkageSpec : DeclNode<Decl>, DeclContext;
 - [?] def ImplicitConceptSpecialization : DeclNode<Decl>;
 
 Informal
