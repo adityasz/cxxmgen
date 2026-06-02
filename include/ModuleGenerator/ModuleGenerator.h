@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,7 +28,7 @@ extern llvm::cl::opt<std::string> output;
 
 template <typename R>
 concept StringRefRange =
-    std::ranges::range<R>
+    std::ranges::forward_range<R>
     && std::constructible_from<llvm::StringRef, std::ranges::range_reference_t<R>>;
 
 template <typename T>
@@ -40,20 +41,26 @@ struct NamespaceScope {
 	NamespaceScope &operator[](llvm::StringRef name);
 
 	template <StringRefRange R>
-	NamespaceScope &namespace_scope(const R &nested_name_specifier)
-	{
-		std::reference_wrapper curr = *this;
-		for (auto &&ns : nested_name_specifier)
-			curr = curr.get()[ns];
-		return curr;
-	}
+	NamespaceScope &namespace_scope(const R &nested_name_specifier);
 
 	template <StringRefConstructible... Declarations>
-	void add_declarations(Declarations &&...declaration)
-	{ (declarations.insert(std::forward<Declarations>(declaration)), ...); }
+	void add_declarations(Declarations &&...declaration);
 
 	void write(std::string &content) const;
 };
+
+template <StringRefRange R>
+NamespaceScope &NamespaceScope::namespace_scope(const R &nested_name_specifier)
+{
+	std::reference_wrapper curr = *this;
+	for (auto &&ns : nested_name_specifier)
+		curr = curr.get()[ns];
+	return curr;
+}
+
+template <StringRefConstructible... Symbols>
+void NamespaceScope::add_declarations(Symbols &&...declaration)
+{ (declarations.insert(std::forward<Symbols>(declaration)), ...); }
 
 class ModuleInterfaceGenerator {
 	std::string                                    header_path;
@@ -80,47 +87,54 @@ public:
 
 	~ModuleInterfaceGenerator();
 
-	template <bool internal_linkage = false, StringRefRange R, StringRefConstructible... Declarations>
-	void
-	export_declarations(const R &enclosing_namespace_specifier, Declarations &&...declaration);
-
 	template <bool internal_linkage = false, StringRefRange R>
 	void export_declaration(const R &enclosing_namespace_specifier, llvm::StringRef declaration);
 
-	template <StringRefConstructible... Declarations>
-	void add_declarations(Declarations &&...declaration);
+	template <bool internal_linkage = false, StringRefRange R>
+	void export_using_declaration(const R &enclosing_namespace_specifier, llvm::StringRef q_name);
 
-	void add_declaration(llvm::StringRef declaration);
+	void add_using_declaration(llvm::StringRef q_name);
 
 	void write() const;
 };
 
-template <bool internal_linkage, StringRefRange R, StringRefConstructible... Declarations>
-void ModuleInterfaceGenerator::export_declarations(
-    const R &enclosing_namespace_specifier, Declarations &&...declaration
-)
-{
-	if constexpr (internal_linkage) {
-		il_global_ns.namespace_scope(enclosing_namespace_specifier)
-		    .add_declarations(std::forward<Declarations>(declaration)...);
-	} else {
-		exported_global_ns.namespace_scope(enclosing_namespace_specifier)
-		    .add_declarations(std::forward<Declarations>(declaration)...);
-	}
-}
-
 template <bool internal_linkage, StringRefRange R>
 void ModuleInterfaceGenerator::export_declaration(
-    const R &enclosing_namespace_specifier, llvm::StringRef declaration
+	const R &enclosing_namespace_specifier, llvm::StringRef declaration
 )
-{ export_declarations<internal_linkage>(enclosing_namespace_specifier, declaration); }
+{
+	if constexpr (internal_linkage)
+		il_global_ns.namespace_scope(enclosing_namespace_specifier).add_declarations(declaration);
+	else
+		exported_global_ns.namespace_scope(enclosing_namespace_specifier).add_declarations(declaration);
+}
 
-template <StringRefConstructible... Declarations>
-void ModuleInterfaceGenerator::add_declarations(Declarations &&...declaration)
-{ declarations.insert(std::forward<Declarations>(declaration)...); }
 
-inline void ModuleInterfaceGenerator::add_declaration(llvm::StringRef declaration)
-{ add_declarations(declaration); }
+template <bool internal_linkage, StringRefRange R>
+void ModuleInterfaceGenerator::export_using_declaration(
+    const R &enclosing_namespace_specifier, llvm::StringRef q_name
+)
+{
+	// NamedDecl::getQualifiedNameAsString() does not return a qualified name for
+	// declarations in the global namespace
+	auto potentially_unq_name = std::string_view(q_name);
+	export_declaration<internal_linkage>(
+	    enclosing_namespace_specifier,
+	    enclosing_namespace_specifier.empty() ? std::format("using ::{};", potentially_unq_name)
+	                                          : std::format("using {};", potentially_unq_name)
+	);
+}
+
+inline void ModuleInterfaceGenerator::add_using_declaration(llvm::StringRef q_name)
+{
+	// NamedDecl::getQualifiedNameAsString() does not return a qualified name for
+	// declarations in the global namespace
+	auto potentially_unq_name = std::string_view(q_name);
+	declarations.insert(
+	    q_name.contains("::") ? std::format("using {};", potentially_unq_name)
+	                          : std::format("using ::{};", potentially_unq_name)
+	);
+}
 
 class FindAllSymbolsVisitor : public clang::RecursiveASTVisitor<FindAllSymbolsVisitor> {
 	ModuleInterfaceGenerator   &generator;
@@ -137,29 +151,6 @@ public:
 	);
 
 	bool TraverseDecl(clang::Decl *decl);
-
-	template <StringRefRange R>
-	void
-	export_using_name_declaration(const R &enclosing_namespace_specifier, std::string_view q_name);
-
-	template <typename T>
-	    requires(
-	        std::same_as<T, clang::FunctionDecl>
-	        || std::same_as<T, clang::TagDecl>
-	        || std::same_as<T, clang::ClassTemplateDecl>
-	    )
-	bool is_interesting_definition(const T *decl) const;
-
-	void handle_specialization(const clang::NamedDecl *specialized_template) const;
-
-	template <typename T>
-	    requires(
-	        std::same_as<T, clang::ClassTemplateSpecializationDecl>
-	        || std::same_as<T, clang::ClassTemplatePartialSpecializationDecl>
-	        || std::same_as<T, clang::VarTemplateSpecializationDecl>
-	        || std::same_as<T, clang::VarTemplatePartialSpecializationDecl>
-	    )
-	void handle_class_or_var_specialization(const T *decl);
 
 #define WALKUPFROM_DECL(TYPE) bool WalkUpFrom##TYPE##Decl(clang::TYPE##Decl *decl);
 	WALKUPFROM_DECL(NamespaceAlias)
@@ -178,23 +169,18 @@ public:
 	WALKUPFROM_DECL(Concept)
 	WALKUPFROM_DECL(TypeAliasTemplate)
 #undef WALKUPFROM_DECL
-};
 
-template <StringRefRange R>
-void FindAllSymbolsVisitor::export_using_name_declaration(
-    const R &enclosing_namespace_specifier, std::string_view q_name
-)
-{
-	if (enclosing_namespace_specifier.empty()) {
-		generator.export_declaration(
-		    enclosing_namespace_specifier, std::format("using ::{};", q_name)
-		);
-	} else {
-		generator.export_declaration(
-		    enclosing_namespace_specifier, std::format("using {};", q_name)
-		);
-	}
-}
+private:
+	template <typename T>
+		requires(
+			std::same_as<T, clang::FunctionDecl>
+			|| std::same_as<T, clang::TagDecl>
+			|| std::same_as<T, clang::ClassTemplateDecl>
+		)
+	bool is_interesting_definition(const T *decl) const;
+
+	void add_using_declaration_if_decl_not_in_main_file(const clang::NamedDecl *decl) const;
+};
 
 template <typename T>
     requires(
@@ -204,20 +190,6 @@ template <typename T>
     )
 bool FindAllSymbolsVisitor::is_interesting_definition(const T *decl) const
 { return decl->isThisDeclarationADefinition() && sm.isInMainFile(decl->getLocation()); }
-
-template <typename T>
-    requires(
-        std::same_as<T, clang::ClassTemplateSpecializationDecl>
-        || std::same_as<T, clang::ClassTemplatePartialSpecializationDecl>
-        || std::same_as<T, clang::VarTemplateSpecializationDecl>
-        || std::same_as<T, clang::VarTemplatePartialSpecializationDecl>
-    )
-void FindAllSymbolsVisitor::handle_class_or_var_specialization(const T *decl)
-{
-	auto specialized_template =
-	    decl->getSpecializedTemplate()->getTemplatedDecl()->getDefinition();
-	handle_specialization(specialized_template);
-}
 
 class CMGConsumer : public clang::ASTConsumer {
 	ModuleInterfaceGenerator generator;

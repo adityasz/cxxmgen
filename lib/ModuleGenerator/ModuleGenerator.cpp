@@ -13,12 +13,23 @@ using namespace cxxmgen;
 using namespace clang;
 using namespace tooling;
 
-NamespaceScope &NamespaceScope::operator[](StringRef name) { return namespace_scope_map[name]; }
+template <typename T>
+    requires(
+        std::same_as<T, ClassTemplateSpecializationDecl>
+        || std::same_as<T, VarTemplateSpecializationDecl>
+    )
+static NamedDecl *get_primary_template_definition(T *decl)
+{ return decl->getSpecializedTemplate()->getTemplatedDecl()->getDefinition(); }
+
+NamespaceScope &NamespaceScope::operator[](StringRef name)
+{ return namespace_scope_map[name]; }
 
 void NamespaceScope::write(std::string &content) const
 {
-	for (const auto &decl : declarations)
-		content += std::format("{}\n", std::string_view(decl.getKey()));
+	for (const auto &declaration : declarations.keys()) {
+		content += declaration;
+		content += "\n";
+	}
 	for (const auto &[name, ns] : namespace_scope_map) {
 		content += std::format("namespace {} {{\n", std::string_view(name));
 		ns.write(content);
@@ -83,8 +94,10 @@ void ModuleInterfaceGenerator::write() const
 
 	if (!declarations.empty()) {
 		module_content += "\n";
-		for (const auto &declaration : declarations)
-			module_content += std::format("{}\n", std::string_view(declaration.getKey()));
+		for (const auto &declaration : declarations.keys()) {
+			module_content += declaration;
+			module_content += "\n";
+		}
 	}
 
 	il_global_ns.write(il_header_content);
@@ -102,16 +115,12 @@ FindAllSymbolsVisitor::FindAllSymbolsVisitor(
     skip_il(skip_il)
 {}
 
-void FindAllSymbolsVisitor::handle_specialization(const NamedDecl *specialized_template) const
+void FindAllSymbolsVisitor::add_using_declaration_if_decl_not_in_main_file(
+    const NamedDecl *decl
+) const
 {
-	if (!sm.isInMainFile(specialized_template->getLocation())) {
-		if (auto st_q_name = specialized_template->getQualifiedNameAsString();
-		    st_q_name.contains("::")) {
-			generator.add_declaration(std::format("using {};", st_q_name));
-		} else {
-			generator.add_declaration(std::format("using ::{};", st_q_name));
-		}
-	}
+	if (!sm.isInMainFile(decl->getLocation()))
+		generator.add_using_declaration(decl->getQualifiedNameAsString());
 }
 
 bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
@@ -119,9 +128,8 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 	switch (decl->getKind()) {
 	case Decl::Namespace:   return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
 	case Decl::LinkageSpec: return TraverseLinkageSpecDecl(static_cast<LinkageSpecDecl *>(decl));
-	default:                break;
-	}
-	switch (decl->getKind()) {
+#define NAMESPACE(CLASS, BASE)
+#define LINKAGESPEC(CLASS, BASE)
 #define ABSTRACT_DECL(DECL)
 #define DECL(CLASS, BASE)                                                                         \
 	case Decl::CLASS:                                                                             \
@@ -163,7 +171,7 @@ WALKUPFROM_DECL(NamespaceAlias, {
 
 WALKUPFROM_DECL(TypedefName, {
 	if (sm.isInMainFile(decl->getLocation()))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(Var, {
@@ -173,72 +181,70 @@ WALKUPFROM_DECL(Var, {
 				SmallString<256>          declaration;
 				llvm::raw_svector_ostream rso(declaration);
 				decl->print(rso);
-				generator.export_declaration<true>(enclosing_namespace_specifier, declaration);
+				generator.export_using_declaration<true>(
+				    enclosing_namespace_specifier, declaration
+				);
 			}
 		} else {
-			export_using_name_declaration(enclosing_namespace_specifier, q_name);
+			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 		}
 	}
 })
 
 WALKUPFROM_DECL(VarTemplate, {
 	if (sm.isInMainFile(decl->getLocation()))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
-WALKUPFROM_DECL(VarTemplateSpecialization, { handle_class_or_var_specialization(decl); })
+WALKUPFROM_DECL(VarTemplateSpecialization, {
+	add_using_declaration_if_decl_not_in_main_file(get_primary_template_definition(decl));
+})
 
 WALKUPFROM_DECL(Enum, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
 		if (decl->getDeclName().isEmpty()) {
 			for (auto enumerator : decl->enumerators()) {
-				export_using_name_declaration(
+				generator.export_using_declaration(
 				    enclosing_namespace_specifier, enumerator->getQualifiedNameAsString()
 				);
 			}
 		} else {
-			export_using_name_declaration(enclosing_namespace_specifier, q_name);
+			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 		}
 	}
 })
 
 WALKUPFROM_DECL(CXXRecord, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
-WALKUPFROM_DECL(CXXMethod, { handle_specialization(decl->getParent()); })
+WALKUPFROM_DECL(CXXMethod, { add_using_declaration_if_decl_not_in_main_file(decl->getParent()); })
 
 WALKUPFROM_DECL(ClassTemplate, {
 	if (is_interesting_definition(decl))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
-WALKUPFROM_DECL(ClassTemplateSpecialization, { handle_class_or_var_specialization(decl); })
+WALKUPFROM_DECL(ClassTemplateSpecialization, {
+	add_using_declaration_if_decl_not_in_main_file(get_primary_template_definition(decl));
+})
 
 WALKUPFROM_DECL(CXXDeductionGuide, {
 	if (auto *template_decl = decl->getDeducedTemplate()) {
-		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
-			if (const auto *first_template_decl = redecl_template->getFirstDecl();
-			    !sm.isInMainFile(first_template_decl->getLocation())) {
-				handle_specialization(first_template_decl);
-			}
-		}
+		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl))
+			add_using_declaration_if_decl_not_in_main_file(redecl_template->getFirstDecl());
 	}
 })
 
 WALKUPFROM_DECL(Function, {
 	if (auto *primary_template = decl->getPrimaryTemplate()) {
-		if (const auto *first_template_decl = primary_template->getFirstDecl();
-		    !sm.isInMainFile(first_template_decl->getLocation())) {
-			handle_specialization(first_template_decl);
-		}
+		add_using_declaration_if_decl_not_in_main_file(primary_template->getFirstDecl());
 	} else if (sm.isInMainFile(decl->getLocation())) {
 		if (decl->isFirstDecl())
-			export_using_name_declaration(enclosing_namespace_specifier, q_name);
+			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 		else if (decl->isThisDeclarationADefinition())
-			handle_specialization(decl->getFirstDecl());
-		// the declaration defining the function is in the main file; super ugly code
+			add_using_declaration_if_decl_not_in_main_file(decl->getFirstDecl());
 	}
 })
 
@@ -246,17 +252,17 @@ WALKUPFROM_DECL(FunctionTemplate, {
 	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(decl->getTemplatedDecl()))
 		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
 	else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(Concept, {
 	if (sm.isInMainFile(decl->getLocation()))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(TypeAliasTemplate, {
 	if (sm.isInMainFile(decl->getLocation()))
-		export_using_name_declaration(enclosing_namespace_specifier, q_name);
+		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 #undef WALKUPFROM_DECL
