@@ -41,10 +41,6 @@
 - [x] def LinkageSpec : DeclNode<Decl>, DeclContext;
 - [?] def ImplicitConceptSpecialization : DeclNode<Decl>;
 
-Informal
-- [ ] Static member variable init
-- [ ] Friends
-
 Legend
 - [ ] TODO
 - [x] Handled

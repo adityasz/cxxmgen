@@ -21,6 +21,7 @@
 
 struct A1 {
 	void a();
+	friend int f(A1) { return 1; }
 };
 
 struct A2 {
@@ -128,6 +129,7 @@ int main()
 	std::apply(
 	    [](auto &&...s) { (std::println("{}", s), ...); },
 	    std::tuple{
+		    f(A1{}),
 	        A1{} + A2{},
 	        B<float>{}.foo(),
 	        B<int>{}.foo(),
