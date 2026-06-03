@@ -70,7 +70,7 @@ namespace Y = X;
 // CHECK-NEXT: export {
 // CHECK-NEXT: namespace Y = X;
 // CHECK-NEXT: namespace X {
-// CHECK-DAG:  namespace X2 = X1;
+// CHECK-DAG:  namespace X2 = X::X1;
 // CHECK-DAG:  using X::D;
 // CHECK-NEXT: namespace X1 {
 // CHECK-DAG:  using X::X1::C1;

@@ -3,9 +3,8 @@
 #include <clang/AST/ASTContext.h>
 #include <llvm/Support/raw_ostream.h>
 
-#include <format>
+#include <filesystem>
 #include <ranges>
-#include <utility>
 
 thread_local size_t cxxmgen::curr_source_idx = 0;
 
@@ -13,52 +12,69 @@ using namespace cxxmgen;
 using namespace clang;
 using namespace tooling;
 
-template <typename T>
-    requires(
-        std::same_as<T, ClassTemplateSpecializationDecl>
-        || std::same_as<T, VarTemplateSpecializationDecl>
-    )
-static NamedDecl *get_primary_template_definition(T *decl)
-{ return decl->getSpecializedTemplate()->getTemplatedDecl()->getDefinition(); }
-
-void NamespaceScope::write(std::string &buf) const
+template <bool Global>
+bool NamespaceRecord<Global>::empty() const
 {
-	for (const auto &declaration : declarations.keys()) {
-		buf += declaration;
-		buf += "\n";
-	}
-	for (const auto &[name, ns] : namespace_scope_map) {
-		std::format_to(std::back_inserter(buf), "namespace {} {{\n", std::string_view(name));
-		ns.write(buf);
-		buf += "}\n";
-	}
+	return namespace_name_to_record_map.empty()
+	       && unqualified_ids.empty()
+	       && declarations.empty()
+	       && namespace_aliases.empty();
 }
 
-// TODO: Check if a declaration already exists and write an error if it does
-NamespaceScope &NamespaceScope::merge(const NamespaceScope &other)
+template <bool Global>
+NamespaceRecord<Global> &NamespaceRecord<Global>::merge(const NamespaceRecord &other)
 {
 	declarations.insert_range(other.declarations);
-	for (auto &[name, ns_map] : other.namespace_scope_map)
-		namespace_scope_map[name].merge(ns_map);
+	unqualified_ids.insert_range(other.unqualified_ids);
+	for (auto &[name, ns_map] : other.namespace_name_to_record_map)
+		namespace_name_to_record_map[name].merge(ns_map);
 	return *this;
 }
 
-void DeclSink::add_using_declaration(StringRef q_name)
+template <bool Global>
+NamespaceRecord<Global> &NamespaceRecord<Global>::subtract(const NamespaceRecord &other)
 {
-	// NamedDecl::getQualifiedNameAsString() does not return a qualified name for
-	// declarations in the global namespace
-	auto potentially_unq_name = std::string_view(q_name);
-	declarations.insert(
-	    q_name.contains("::") ? std::format("using {};", potentially_unq_name)
-	                          : std::format("using ::{};", potentially_unq_name)
-	);
+	for (auto it = declarations.begin(); it != declarations.end();) {
+		if (other.declarations.contains(it->getKey()))
+			declarations.erase(it++);
+		else
+			++it;
+	}
+
+	for (auto it = unqualified_ids.begin(); it != unqualified_ids.end();) {
+		if (other.unqualified_ids.contains(it->getKey()))
+			unqualified_ids.erase(it++);
+		else
+			++it;
+	}
+
+	for (auto it = namespace_aliases.begin(); it != namespace_aliases.end();) {
+		if (other.namespace_aliases.contains(*it))
+			namespace_aliases.erase(it++);
+		else
+			++it;
+	}
+
+	for (auto entry = namespace_name_to_record_map.begin();
+	     entry != namespace_name_to_record_map.end();) {
+		auto other_entry = other.namespace_name_to_record_map.find(entry->getKey());
+		if (other_entry != other.namespace_name_to_record_map.end())
+			entry->getValue().subtract(other_entry->getValue());
+
+		if (entry->getValue().empty())
+			namespace_name_to_record_map.erase(entry++);
+		else
+			++entry;
+	}
+
+	return *this;
 }
 
 DeclSink &DeclSink::merge(const DeclSink &other)
 {
-	declarations.insert_range(other.declarations);
 	exported_global_ns.merge(other.exported_global_ns);
 	il_global_ns.merge(other.il_global_ns);
+	global_ns.merge(other.global_ns);
 	return *this;
 }
 
@@ -71,10 +87,14 @@ DeclVisitor::DeclVisitor(
     skip_il(skip_il)
 {}
 
-void DeclVisitor::add_using_declaration_if_decl_not_in_main_file(const NamedDecl *decl) const
+// TODO: Remove the getQualifiedNameAsString calls and manually get qualified name
+template <typename F>
+static decltype(auto) with_split_qualified_name(std::string q_name, F &&f)
 {
-	if (!sm.isInMainFile(decl->getLocation()))
-		decl_sink.add_using_declaration(decl->getQualifiedNameAsString());
+	SmallVector<StringRef> parts;
+	for (const auto &ns : std::views::split(q_name, std::string_view("::")))
+		parts.emplace_back(StringRef{ns.data(), ns.size()});
+	return std::forward<F>(f)(parts | std::views::take(parts.size() - 1), parts.back());
 }
 
 bool DeclVisitor::TraverseDecl(Decl *decl)
@@ -98,125 +118,96 @@ bool DeclVisitor::TraverseDecl(Decl *decl)
 	return true;
 }
 
-#define WALKUPFROM_DECL(TYPE, CODE)                                                               \
+#define WALKUPFROM_DECL(TYPE, ...)                                                                \
 	bool DeclVisitor::WalkUpFrom##TYPE##Decl(TYPE##Decl *decl)                                    \
 	{                                                                                             \
-		if (decl->isImplicit() || !decl->getQualifiedNameAsString().contains(ns_filter))          \
+		if (decl->isImplicit()                                                                    \
+		    || !decl->getQualifiedNameAsString().contains(ns_filter)                              \
+		    || !sm.isInMainFile(decl->getLocation())) {                                           \
 			return true;                                                                          \
-		auto                             q_name = decl->getQualifiedNameAsString();               \
-		SmallVector<std::string_view, 4> nested_name_specifier;                                   \
-		for (const auto &ns : std::views::split(q_name, std::string_view("::")))                  \
-			nested_name_specifier.emplace_back(ns);                                               \
-		[[maybe_unused]] const auto enclosing_namespace_specifier =                               \
-		    nested_name_specifier | std::views::take(nested_name_specifier.size() - 1);           \
-		CODE;                                                                                     \
+		}                                                                                         \
+		with_split_qualified_name(                                                                \
+		    decl->getQualifiedNameAsString(),                                                     \
+		    [&]([[maybe_unused]] auto nested_name_specifier,                                      \
+		        [[maybe_unused]] auto unqualified_id) { __VA_ARGS__; }                            \
+		);                                                                                        \
 		return true;                                                                              \
 	}
 
 WALKUPFROM_DECL(NamespaceAlias, {
-	if (sm.isInMainFile(decl->getLocation())) {
-		SmallString<64>           declaration;
-		llvm::raw_svector_ostream rso(declaration);
-		decl->print(rso);
-		declaration += ";";
-		decl_sink.export_declaration(enclosing_namespace_specifier, declaration);
-	}
+	decl_sink.add_namespace_alias_declaration(
+	    nested_name_specifier,
+	    unqualified_id,
+	    decl->getAliasedNamespace()->getQualifiedNameAsString()
+	);
 })
 
 WALKUPFROM_DECL(TypedefName, {
-	if (sm.isInMainFile(decl->getLocation()))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-})
-
-WALKUPFROM_DECL(Var, {
-	if (sm.isInMainFile(decl->getLocation())) {
-		if (decl->getLinkageInternal() == Linkage::Internal) {
-			if (!skip_il) {
-				SmallString<256>          declaration;
-				llvm::raw_svector_ostream rso(declaration);
-				decl->print(rso);
-				decl_sink.export_using_declaration<true>(
-				    enclosing_namespace_specifier, declaration
-				);
-			}
-		} else {
-			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-		}
-	}
-})
-
-WALKUPFROM_DECL(VarTemplate, {
-	if (sm.isInMainFile(decl->getLocation()))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-})
-
-WALKUPFROM_DECL(VarTemplateSpecialization, {
-	add_using_declaration_if_decl_not_in_main_file(get_primary_template_definition(decl));
+	decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 })
 
 WALKUPFROM_DECL(Enum, {
-	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
+	if (decl->isThisDeclarationADefinition()) {
 		if (decl->getDeclName().isEmpty()) {
 			for (auto enumerator : decl->enumerators()) {
-				decl_sink.export_using_declaration(
-				    enclosing_namespace_specifier, enumerator->getQualifiedNameAsString()
-				);
+				decl_sink.add_using_declaration(nested_name_specifier, enumerator->getName());
 			}
 		} else {
-			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
+			decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 		}
 	}
 })
 
 WALKUPFROM_DECL(CXXRecord, {
-	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-})
-
-WALKUPFROM_DECL(CXXMethod, { add_using_declaration_if_decl_not_in_main_file(decl->getParent()); })
-
-WALKUPFROM_DECL(ClassTemplate, {
-	if (is_interesting_definition(decl))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
+	// ignore forward declarations
+	if (decl->isThisDeclarationADefinition())
+		decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 })
 
 WALKUPFROM_DECL(ClassTemplateSpecialization, {
-	add_using_declaration_if_decl_not_in_main_file(get_primary_template_definition(decl));
+	decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
+})
+
+WALKUPFROM_DECL(Function, {
+	handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
 })
 
 WALKUPFROM_DECL(CXXDeductionGuide, {
 	if (auto *template_decl = decl->getDeducedTemplate()) {
-		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl))
-			add_using_declaration_if_decl_not_in_main_file(redecl_template->getFirstDecl());
+		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
+			with_split_qualified_name(
+			    redecl_template->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
+				    if (!sm.isInMainFile(redecl_template->getLocation()))
+					    decl_sink.add_using_declaration<false>(ns, unq_id);
+			    }
+			);
+		}
 	}
 })
 
-WALKUPFROM_DECL(Function, {
-	if (auto *primary_template = decl->getPrimaryTemplate()) {
-		add_using_declaration_if_decl_not_in_main_file(primary_template->getFirstDecl());
-	} else if (sm.isInMainFile(decl->getLocation())) {
-		if (decl->isFirstDecl())
-			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-		else if (decl->isThisDeclarationADefinition())
-			add_using_declaration_if_decl_not_in_main_file(decl->getFirstDecl());
-	}
+WALKUPFROM_DECL(CXXMethod, {
+	auto parent = decl->getParent();
+	with_split_qualified_name(parent->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
+		if (!sm.isInMainFile(parent->getLocation()))
+			decl_sink.add_using_declaration<false>(ns, unq_id);
+	});
+})
+
+WALKUPFROM_DECL(Var, { handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id); })
+
+WALKUPFROM_DECL(Template, {
+	decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 })
 
 WALKUPFROM_DECL(FunctionTemplate, {
 	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(decl->getTemplatedDecl()))
 		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
-	else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
+	else
+		handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
 })
 
-WALKUPFROM_DECL(Concept, {
-	if (sm.isInMainFile(decl->getLocation()))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
-})
-
-WALKUPFROM_DECL(TypeAliasTemplate, {
-	if (sm.isInMainFile(decl->getLocation()))
-		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
+WALKUPFROM_DECL(VarTemplate, {
+	handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
 })
 
 #undef WALKUPFROM_DECL
@@ -235,7 +226,7 @@ ProcessHeader::ProcessHeader(DeclSink &decl_sink, std::string_view ns_filter, bo
 
 std::unique_ptr<ASTConsumer> ProcessHeader::CreateASTConsumer(CompilerInstance &ci, StringRef path)
 {
-	fs::path header_path{path.str()};
+	std::filesystem::path header_path{path.str()};
 	return std::make_unique<CXXMGenASTConsumer>(ci, decl_sink, ns_filter, skip_il);
 }
 
@@ -246,23 +237,15 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 	for (const auto &decl_sink : decl_sinks | std::views::drop(1))
 		output_decls.merge(decl_sink);
 
-	// TODO: Remove redundant using-declarations from outside the export block.
-	// When processing one header, we add using-declarations outside the export
-	// block in the module purview to prevent declarations in the header from
-	// being discarded without exporting the symbol. After merging, we might
-	// find symbols that were exported as a result of processing some other
-	// header, and hence their using-declarations are now redundant.
-
-	buf += "export {\n";
+	buf += "\nexport {\n";
 	output_decls.exported_global_ns.write(buf);
 	buf += "}\n";
 
-	if (!output_decls.declarations.empty()) {
+	output_decls.global_ns.subtract(output_decls.exported_global_ns);
+
+	if (!output_decls.global_ns.empty()) {
 		buf += "\n";
-		for (const auto &declaration : output_decls.declarations.keys()) {
-			buf += declaration;
-			buf += "\n";
-		}
+		output_decls.global_ns.write<true>(buf);
 	}
 
 	if (auto err = llvm::writeToOutput(module_path, [&](raw_ostream &os) -> llvm::Error {
@@ -287,3 +270,10 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 
 	return llvm::Error::success();
 }
+
+namespace cxxmgen {
+
+template class NamespaceRecord<true>;
+template class NamespaceRecord<false>;
+
+} // namespace cxxmgen

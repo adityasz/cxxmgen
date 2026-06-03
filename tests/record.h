@@ -100,16 +100,16 @@ class D {};
 // CHECK-NEXT: export module bar;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-NEXT: using ::D;
+// CHECK-DAG: using ::B;
+// CHECK-DAG: using ::C;
+// CHECK-DAG: using ::D;
+// CHECK-DAG: using ::operator+;
 // CHECK-NEXT: }
 // CHECK-EMPTY:
 // CHECK-DAG: using ::A1;
 // CHECK-DAG: using ::A2;
 // CHECK-DAG: using ::A3;
 // CHECK-DAG: using ::A4;
-// CHECK-DAG: using ::operator+;
-// CHECK-DAG: using ::B;
-// CHECK-DAG: using ::C;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"

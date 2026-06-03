@@ -55,10 +55,9 @@ inline int g<0>() { return 1; }
 // CHECK-NEXT: export module bar;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-NEXT: using ::g;
-// CHECK-NEXT: }
-// CHECK-EMPTY:
+// CHECK-DAG: using ::g;
 // CHECK-DAG: using ::f;
+// CHECK-NEXT: }
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"

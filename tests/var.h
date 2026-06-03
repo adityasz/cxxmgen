@@ -69,9 +69,8 @@ inline T *x<T *> = &a;
 // CHECK-NEXT: export module bar;
 // CHECK-EMPTY:
 // CHECK-NEXT: export {
-// CHECK-NEXT: }
-// CHECK-EMPTY:
 // CHECK-NEXT: using ::x;
+// CHECK-NEXT: }
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"

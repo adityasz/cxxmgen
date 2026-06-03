@@ -2,6 +2,7 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/ThreadPool.h>
 
+#include <filesystem>
 #include <future>
 #include <ranges>
 
@@ -11,7 +12,7 @@ namespace cxxmgen {
 static llvm::cl::OptionCategory   tool_category("cxx-module-generator");
 static llvm::cl::opt<std::string> module_name(
     llvm::cl::Positional,
-    llvm::cl::value_desc("<NAME>"),
+    llvm::cl::value_desc("NAME"),
     llvm::cl::desc("Module name"),
     llvm::cl::Required,
     llvm::cl::cat(tool_category)
@@ -61,12 +62,13 @@ using namespace tooling;
 
 int main(int argc, const char **argv)
 {
-	output_path.setInitialValue(fs::path{std::format("{}.cppm", module_name.getValue())});
-
 	llvm::ExitOnError exit_on_err;
 
 	auto        op      = exit_on_err(CommonOptionsParser::create(argc, argv, tool_category));
 	const auto &sources = op.getSourcePathList();
+
+	if (!output_path.getNumOccurrences())
+		output_path = std::format("{}.cppm", module_name.getValue());
 
 	auto generator = exit_on_err(
 	    ModuleInterfaceGenerator::make(
@@ -97,5 +99,5 @@ int main(int argc, const char **argv)
 			return code;
 	}
 
-	exit_on_err(generator.save_module(output_path.getValue(), il_header_path.getValue()));
+	exit_on_err(generator.save_module(output_path, il_header_path.getValue()));
 }
