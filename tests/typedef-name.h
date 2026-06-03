@@ -2,8 +2,8 @@
 // RUN: split-file %s %t
 // RUN: cd %t
 //
-// RUN: %cxxmgen foo.h --replace-path %t/ "" -- -std=c++26 -x c++-header
-// RUN: %cxxmgen bar.h --replace-path %t/ "" -- -std=c++26 -x c++-header
+// RUN: %cxxmgen foo foo.h --replace-path %t/ "" -- -std=c++26 -x c++-header
+// RUN: %cxxmgen bar bar.h --replace-path %t/ "" -- -std=c++26 -x c++-header
 //
 // RUN: FileCheck bar_expected.cppm < bar.cppm
 // RUN: FileCheck foo_expected.cppm < foo.cppm

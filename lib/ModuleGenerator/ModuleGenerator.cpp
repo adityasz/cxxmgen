@@ -21,109 +21,63 @@ template <typename T>
 static NamedDecl *get_primary_template_definition(T *decl)
 { return decl->getSpecializedTemplate()->getTemplatedDecl()->getDefinition(); }
 
-NamespaceScope &NamespaceScope::operator[](StringRef name)
-{ return namespace_scope_map[name]; }
-
-void NamespaceScope::write(std::string &content) const
+void NamespaceScope::write(std::string &buf) const
 {
 	for (const auto &declaration : declarations.keys()) {
-		content += declaration;
-		content += "\n";
+		buf += declaration;
+		buf += "\n";
 	}
 	for (const auto &[name, ns] : namespace_scope_map) {
-		content += std::format("namespace {} {{\n", std::string_view(name));
-		ns.write(content);
-		content += "}\n";
+		std::format_to(std::back_inserter(buf), "namespace {} {{\n", std::string_view(name));
+		ns.write(buf);
+		buf += "}\n";
 	}
 }
 
-ModuleInterfaceGenerator::ModuleInterfaceGenerator(
-    std::string                                    header_path,
-    std::string                                    module_name,
-    DiagnosticsEngine                             &diags,
-    std::string                                   &module_content,
-    std::string                                   &il_header_content,
-    std::span<std::pair<std::string, std::string>> replace_paths,
-    bool                                           use_angle_brackets
-) :
-    header_path(std::move(header_path)),
-    module_name(std::move(module_name)),
-    diags(diags),
-    module_content(module_content),
-    il_header_content(il_header_content),
-    replace_paths(replace_paths),
-    use_angle_brackets(use_angle_brackets)
+// TODO: Check if a declaration already exists and write an error if it does
+NamespaceScope &NamespaceScope::merge(const NamespaceScope &other)
 {
-	for (const auto &[from, to] : replace_paths) {
-		if (from.empty()) {
-			diags.Report(diags.getDiagnosticIDs()->getCustomDiagID(
-			    {diag::Severity::Error,
-			     std::format("the string to replace with {} is empty", to),
-			     DiagnosticIDs::CLASS_ERROR}
-			));
-			break;
-		}
-		if (size_t pos = this->header_path.find(from); pos != std::string::npos) {
-			this->header_path.replace(pos, from.length(), to);
-			break;
-		}
-	}
+	declarations.insert_range(other.declarations);
+	for (auto &[name, ns_map] : other.namespace_scope_map)
+		namespace_scope_map[name].merge(ns_map);
+	return *this;
 }
 
-ModuleInterfaceGenerator::~ModuleInterfaceGenerator() { write(); }
-
-void ModuleInterfaceGenerator::write() const
+void DeclSink::add_using_declaration(StringRef q_name)
 {
-	if (header_path.empty()) {
-		diags.Report(diags.getDiagnosticIDs()->getCustomDiagID(
-		    {diag::Severity::Error, "header path empty", DiagnosticIDs::CLASS_ERROR}
-		));
-		return;
-	}
-
-	module_content += "module;\n\n#include ";
-	if (use_angle_brackets)
-		module_content += std::format("<{}>", header_path);
-	else
-		module_content += std::format("\"{}\"", header_path);
-	module_content += std::format("\n\nexport module {};\n\n", module_name);
-
-	module_content += "export {\n";
-	exported_global_ns.write(module_content);
-	module_content += "}\n";
-
-	if (!declarations.empty()) {
-		module_content += "\n";
-		for (const auto &declaration : declarations.keys()) {
-			module_content += declaration;
-			module_content += "\n";
-		}
-	}
-
-	il_global_ns.write(il_header_content);
+	// NamedDecl::getQualifiedNameAsString() does not return a qualified name for
+	// declarations in the global namespace
+	auto potentially_unq_name = std::string_view(q_name);
+	declarations.insert(
+	    q_name.contains("::") ? std::format("using {};", potentially_unq_name)
+	                          : std::format("using ::{};", potentially_unq_name)
+	);
 }
 
-FindAllSymbolsVisitor::FindAllSymbolsVisitor(
-    ModuleInterfaceGenerator &generator,
-    const SourceManager      &sm,
-    std::string_view          ns_filter,
-    bool                      skip_il
+DeclSink &DeclSink::merge(const DeclSink &other)
+{
+	declarations.insert_range(other.declarations);
+	exported_global_ns.merge(other.exported_global_ns);
+	il_global_ns.merge(other.il_global_ns);
+	return *this;
+}
+
+DeclVisitor::DeclVisitor(
+    DeclSink &generator, const SourceManager &sm, std::string_view ns_filter, bool skip_il
 ) :
-    generator(generator),
+    decl_sink(generator),
     sm(sm),
     ns_filter(ns_filter),
     skip_il(skip_il)
 {}
 
-void FindAllSymbolsVisitor::add_using_declaration_if_decl_not_in_main_file(
-    const NamedDecl *decl
-) const
+void DeclVisitor::add_using_declaration_if_decl_not_in_main_file(const NamedDecl *decl) const
 {
 	if (!sm.isInMainFile(decl->getLocation()))
-		generator.add_using_declaration(decl->getQualifiedNameAsString());
+		decl_sink.add_using_declaration(decl->getQualifiedNameAsString());
 }
 
-bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
+bool DeclVisitor::TraverseDecl(Decl *decl)
 {
 	switch (decl->getKind()) {
 	case Decl::Namespace:   return TraverseNamespaceDecl(static_cast<NamespaceDecl *>(decl));
@@ -145,7 +99,7 @@ bool FindAllSymbolsVisitor::TraverseDecl(Decl *decl)
 }
 
 #define WALKUPFROM_DECL(TYPE, CODE)                                                               \
-	bool FindAllSymbolsVisitor::WalkUpFrom##TYPE##Decl(TYPE##Decl *decl)                          \
+	bool DeclVisitor::WalkUpFrom##TYPE##Decl(TYPE##Decl *decl)                                    \
 	{                                                                                             \
 		if (decl->isImplicit() || !decl->getQualifiedNameAsString().contains(ns_filter))          \
 			return true;                                                                          \
@@ -165,13 +119,13 @@ WALKUPFROM_DECL(NamespaceAlias, {
 		llvm::raw_svector_ostream rso(declaration);
 		decl->print(rso);
 		declaration += ";";
-		generator.export_declaration(enclosing_namespace_specifier, declaration);
+		decl_sink.export_declaration(enclosing_namespace_specifier, declaration);
 	}
 })
 
 WALKUPFROM_DECL(TypedefName, {
 	if (sm.isInMainFile(decl->getLocation()))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(Var, {
@@ -181,19 +135,19 @@ WALKUPFROM_DECL(Var, {
 				SmallString<256>          declaration;
 				llvm::raw_svector_ostream rso(declaration);
 				decl->print(rso);
-				generator.export_using_declaration<true>(
+				decl_sink.export_using_declaration<true>(
 				    enclosing_namespace_specifier, declaration
 				);
 			}
 		} else {
-			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 		}
 	}
 })
 
 WALKUPFROM_DECL(VarTemplate, {
 	if (sm.isInMainFile(decl->getLocation()))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(VarTemplateSpecialization, {
@@ -204,26 +158,26 @@ WALKUPFROM_DECL(Enum, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl))) {
 		if (decl->getDeclName().isEmpty()) {
 			for (auto enumerator : decl->enumerators()) {
-				generator.export_using_declaration(
+				decl_sink.export_using_declaration(
 				    enclosing_namespace_specifier, enumerator->getQualifiedNameAsString()
 				);
 			}
 		} else {
-			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 		}
 	}
 })
 
 WALKUPFROM_DECL(CXXRecord, {
 	if (is_interesting_definition(static_cast<TagDecl *>(decl)))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(CXXMethod, { add_using_declaration_if_decl_not_in_main_file(decl->getParent()); })
 
 WALKUPFROM_DECL(ClassTemplate, {
 	if (is_interesting_definition(decl))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(ClassTemplateSpecialization, {
@@ -242,7 +196,7 @@ WALKUPFROM_DECL(Function, {
 		add_using_declaration_if_decl_not_in_main_file(primary_template->getFirstDecl());
 	} else if (sm.isInMainFile(decl->getLocation())) {
 		if (decl->isFirstDecl())
-			generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+			decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 		else if (decl->isThisDeclarationADefinition())
 			add_using_declaration_if_decl_not_in_main_file(decl->getFirstDecl());
 	}
@@ -252,113 +206,84 @@ WALKUPFROM_DECL(FunctionTemplate, {
 	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(decl->getTemplatedDecl()))
 		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
 	else if (sm.isInMainFile(decl->getLocation()) && decl->isFirstDecl())
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(Concept, {
 	if (sm.isInMainFile(decl->getLocation()))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 WALKUPFROM_DECL(TypeAliasTemplate, {
 	if (sm.isInMainFile(decl->getLocation()))
-		generator.export_using_declaration(enclosing_namespace_specifier, q_name);
+		decl_sink.export_using_declaration(enclosing_namespace_specifier, q_name);
 })
 
 #undef WALKUPFROM_DECL
 
-CMGConsumer::CMGConsumer(
-    const CompilerInstance                        &ci,
-    const fs::path                                &path,
-    std::string                                    module_name,
-    std::string                                   &module_content,
-    std::string                                   &il_header_content,
-    std::string_view                               ns_filter,
-    std::span<std::pair<std::string, std::string>> replace_paths,
-    bool                                           use_angle_brackets,
-    bool                                           skip_il
+CXXMGenASTConsumer::CXXMGenASTConsumer(
+    const CompilerInstance &ci, DeclSink &decl_sink, std::string_view ns_filter, bool skip_il
 ) :
-    generator(
-        path,
-        std::move(module_name),
-        ci.getDiagnostics(),
-        module_content,
-        il_header_content,
-        replace_paths,
-        use_angle_brackets
-    ),
-    visitor(generator, ci.getSourceManager(), ns_filter, skip_il)
+    visitor(decl_sink, ci.getSourceManager(), ns_filter, skip_il)
 {}
 
-void CMGConsumer::HandleTranslationUnit(ASTContext &ctx)
-{ visitor.TraverseTranslationUnitDecl(ctx.getTranslationUnitDecl()); }
-
-CMGAction::CMGAction(
-    std::string_view                               module_name,
-    std::string_view                               output_dir,
-    std::string                                   &module_content,
-    std::string                                   &il_header_content,
-    std::string_view                               ns_filter,
-    std::span<std::pair<std::string, std::string>> replace_paths,
-    bool                                           use_angle_brackets,
-    bool                                           skip_il
-) :
-    module_name(module_name),
-    output_dir(output_dir),
-    module_content(module_content),
-    il_header_content(il_header_content),
+ProcessHeader::ProcessHeader(DeclSink &decl_sink, std::string_view ns_filter, bool skip_il) :
+    decl_sink(decl_sink),
     ns_filter(ns_filter),
-    replace_paths(replace_paths),
-    use_angle_brackets(use_angle_brackets),
     skip_il(skip_il)
 {}
 
-std::unique_ptr<ASTConsumer> CMGAction::CreateASTConsumer(CompilerInstance &ci, StringRef path)
+std::unique_ptr<ASTConsumer> ProcessHeader::CreateASTConsumer(CompilerInstance &ci, StringRef path)
 {
 	fs::path header_path{path.str()};
-	return std::make_unique<CMGConsumer>(
-	    ci,
-	    header_path,
-	    !module_name.empty() ? std::string(module_name) : header_path.stem().generic_string(),
-	    module_content,
-	    il_header_content,
-	    ns_filter,
-	    replace_paths,
-	    use_angle_brackets,
-	    skip_il
-	);
+	return std::make_unique<CXXMGenASTConsumer>(ci, decl_sink, ns_filter, skip_il);
 }
 
-CMGActionFactory::CMGActionFactory(
-    std::string                                      module_name,
-    std::string                                      ns_filter,
-    size_t                                           num_sources,
-    std::vector<std::pair<std::string, std::string>> replace_paths,
-    bool                                             use_angle_brackets,
-    bool                                             create_il_header
-) :
-    module_name(std::move(module_name)),
-    ns_filter(std::move(ns_filter)),
-    replace_paths(std::move(replace_paths)),
-    use_angle_brackets(use_angle_brackets),
-    create_il_header(create_il_header)
+llvm::Error
+ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_view il_header_path)
 {
-	module_contents.resize(num_sources);
-	il_header_contents.resize(num_sources);
-}
+	auto output_decls = decl_sinks.front();
+	for (const auto &decl_sink : decl_sinks | std::views::drop(1))
+		output_decls.merge(decl_sink);
 
-CMGActionFactory::~CMGActionFactory() {}
+	// TODO: Remove redundant using-declarations from outside the export block.
+	// When processing one header, we add using-declarations outside the export
+	// block in the module purview to prevent declarations in the header from
+	// being discarded without exporting the symbol. After merging, we might
+	// find symbols that were exported as a result of processing some other
+	// header, and hence their using-declarations are now redundant.
 
-std::unique_ptr<FrontendAction> CMGActionFactory::create()
-{
-	return std::make_unique<CMGAction>(
-	    module_name,
-	    output.getValue(),
-	    module_contents[curr_source_idx],
-	    il_header_contents[curr_source_idx],
-	    ns_filter,
-	    replace_paths,
-	    use_angle_brackets,
-	    !create_il_header
-	);
+	buf += "export {\n";
+	output_decls.exported_global_ns.write(buf);
+	buf += "}\n";
+
+	if (!output_decls.declarations.empty()) {
+		buf += "\n";
+		for (const auto &declaration : output_decls.declarations.keys()) {
+			buf += declaration;
+			buf += "\n";
+		}
+	}
+
+	if (auto err = llvm::writeToOutput(module_path, [&](raw_ostream &os) -> llvm::Error {
+		    os << buf;
+		    return llvm::Error::success();
+	    })) {
+		return err;
+	}
+
+	if (skip_il)
+		return llvm::Error::success();
+
+	buf.clear();
+	output_decls.il_global_ns.write(buf);
+
+	if (auto err = llvm::writeToOutput(il_header_path, [&](raw_ostream &os) -> llvm::Error {
+		    os << buf;
+		    return llvm::Error::success();
+	    })) {
+		return err;
+	}
+
+	return llvm::Error::success();
 }
