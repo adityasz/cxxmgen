@@ -1,16 +1,22 @@
-#include "ModuleGenerator/ModuleGenerator.h"
+module;
 
-#include <clang/AST/ASTContext.h>
-#include <llvm/Support/raw_ostream.h>
+#include <cassert>
 
-#include <filesystem>
-#include <ranges>
+module ModuleGenerator;
+
+import std;
+import clang.AST;
+import clang.Tooling;
+import llvm.ADT;
+import llvm.Support;
 
 thread_local size_t cxxmgen::curr_source_idx = 0;
 
 using namespace cxxmgen;
 using namespace clang;
 using namespace tooling;
+
+using llvm::cast, llvm::dyn_cast, llvm::isa;
 
 /// If the qualified name is NS1::...::NSn::C1::...::Cn, where NSi are
 /// namespaces and Ci are classes, this function returns {NS1, ..., NSn}
@@ -390,7 +396,7 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 		output_decls.global_ns.write<true>(buf);
 	}
 
-	if (auto err = llvm::writeToOutput(module_path, [&](raw_ostream &os) -> llvm::Error {
+	if (auto err = llvm::writeToOutput(module_path, [&](llvm::raw_ostream &os) -> llvm::Error {
 		    os << buf;
 		    return llvm::Error::success();
 	    })) {
@@ -403,7 +409,7 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 	buf.clear();
 	output_decls.il_global_ns.write(buf);
 
-	if (auto err = llvm::writeToOutput(il_header_path, [&](raw_ostream &os) -> llvm::Error {
+	if (auto err = llvm::writeToOutput(il_header_path, [&](llvm::raw_ostream &os) -> llvm::Error {
 		    os << buf;
 		    return llvm::Error::success();
 	    })) {

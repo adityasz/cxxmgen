@@ -1,13 +1,7 @@
-#include <clang/Tooling/CommonOptionsParser.h>
-#include <clang/Tooling/Tooling.h>
-#include <llvm/Support/CommandLine.h>
-#include <llvm/Support/ThreadPool.h>
-#include <llvm/Support/raw_ostream.h>
-
-#include <future>
-#include <ranges>
-
-#include "ModuleGenerator/ModuleGenerator.h"
+import std;
+import clang.Tooling;
+import llvm.Support;
+import ModuleGenerator;
 
 template <unsigned N>
 class llvm::cl::parser<llvm::SmallString<N>> : public basic_parser<SmallString<N>> {
