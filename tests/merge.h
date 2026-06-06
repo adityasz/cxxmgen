@@ -2,7 +2,7 @@
 // RUN: split-file %s %t
 // RUN: cd %t
 //
-// RUN: %cxxmgen M foo.h bar.h --replace-path %t/ "" -o module.cppm -- -std=c++26 -x c++-header
+// RUN: %cxxmgen M foo.h bar.h --replace-path %t/ "" -o module.cppm --restrict -- -std=c++26 -x c++-header
 // RUN: FileCheck expected.cppm < module.cppm
 // RUN: %check_line_count expected.cppm module.cppm
 

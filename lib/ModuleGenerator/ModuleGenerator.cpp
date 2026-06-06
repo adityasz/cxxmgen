@@ -79,13 +79,36 @@ DeclSink &DeclSink::merge(const DeclSink &other)
 }
 
 DeclVisitor::DeclVisitor(
-    DeclSink &generator, const SourceManager &sm, std::string_view ns_filter, bool skip_il
+    DeclSink                                               &generator,
+    const SourceManager                                    &sm,
+    std::string_view                                        ns_filter,
+    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    bool                                                    skip_il
 ) :
     decl_sink(generator),
     sm(sm),
     ns_filter(ns_filter),
+    restrict_paths(restrict_paths),
     skip_il(skip_il)
 {}
+
+bool DeclVisitor::is_location_accepted(SourceLocation loc) const
+{
+	if (!restrict_paths.has_value())
+		return true;
+	if (restrict_paths->empty())
+		return sm.isInMainFile(loc);
+	auto filename = sm.getFilename(loc);
+	if (filename.empty())
+		return false;
+	SmallString<256> path(filename);
+	if (llvm::sys::fs::make_absolute(path))
+		return false;
+	llvm::sys::path::remove_dots(path, true);
+	return std::ranges::any_of(*restrict_paths, [&](const auto &rp) {
+		return std::ranges::mismatch(rp, path).in1 == rp.end();
+	});
+}
 
 // TODO: Remove the getQualifiedNameAsString calls and manually get qualified name
 template <typename F>
@@ -123,7 +146,7 @@ bool DeclVisitor::TraverseDecl(Decl *decl)
 	{                                                                                             \
 		if (decl->isImplicit()                                                                    \
 		    || !decl->getQualifiedNameAsString().contains(ns_filter)                              \
-		    || !sm.isInMainFile(decl->getLocation())) {                                           \
+		    || !is_location_accepted(decl->getLocation())) {                                      \
 			return true;                                                                          \
 		}                                                                                         \
 		with_split_qualified_name(                                                                \
@@ -177,7 +200,7 @@ WALKUPFROM_DECL(CXXDeductionGuide, {
 		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
 			with_split_qualified_name(
 			    redecl_template->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
-				    if (!sm.isInMainFile(redecl_template->getLocation()))
+				    if (!is_location_accepted(redecl_template->getLocation()))
 					    decl_sink.add_using_declaration<false>(ns, unq_id);
 			    }
 			);
@@ -188,7 +211,7 @@ WALKUPFROM_DECL(CXXDeductionGuide, {
 WALKUPFROM_DECL(CXXMethod, {
 	auto parent = decl->getParent();
 	with_split_qualified_name(parent->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
-		if (!sm.isInMainFile(parent->getLocation()))
+		if (!is_location_accepted(parent->getLocation()))
 			decl_sink.add_using_declaration<false>(ns, unq_id);
 	});
 })
@@ -213,21 +236,31 @@ WALKUPFROM_DECL(VarTemplate, {
 #undef WALKUPFROM_DECL
 
 CXXMGenASTConsumer::CXXMGenASTConsumer(
-    const CompilerInstance &ci, DeclSink &decl_sink, std::string_view ns_filter, bool skip_il
+    const CompilerInstance                                 &ci,
+    DeclSink                                               &decl_sink,
+    std::string_view                                        ns_filter,
+    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    bool                                                    skip_il
 ) :
-    visitor(decl_sink, ci.getSourceManager(), ns_filter, skip_il)
+    visitor(decl_sink, ci.getSourceManager(), ns_filter, restrict_paths, skip_il)
 {}
 
-ProcessHeader::ProcessHeader(DeclSink &decl_sink, std::string_view ns_filter, bool skip_il) :
+ProcessHeader::ProcessHeader(
+    DeclSink                                               &decl_sink,
+    std::string_view                                        ns_filter,
+    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    bool                                                    skip_il
+) :
     decl_sink(decl_sink),
     ns_filter(ns_filter),
+    restrict_paths(restrict_paths),
     skip_il(skip_il)
 {}
 
 std::unique_ptr<ASTConsumer> ProcessHeader::CreateASTConsumer(CompilerInstance &ci, StringRef path)
 {
 	std::filesystem::path header_path{path.str()};
-	return std::make_unique<CXXMGenASTConsumer>(ci, decl_sink, ns_filter, skip_il);
+	return std::make_unique<CXXMGenASTConsumer>(ci, decl_sink, ns_filter, restrict_paths, skip_il);
 }
 
 llvm::Error

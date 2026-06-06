@@ -1,15 +1,31 @@
 #include <clang/Tooling/CommonOptionsParser.h>
 #include <clang/Tooling/Tooling.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/ThreadPool.h>
+#include <llvm/Support/raw_ostream.h>
 
-#include <filesystem>
 #include <future>
 #include <ranges>
 
 #include "ModuleGenerator/ModuleGenerator.h"
 
-namespace cxxmgen {
-static llvm::cl::OptionCategory   tool_category("cxx-module-generator");
+template <unsigned N>
+class llvm::cl::parser<llvm::SmallString<N>> : public basic_parser<SmallString<N>> {
+public:
+	parser(Option &O) : basic_parser<SmallString<N>>(O) {}
+
+	bool parse(Option &, StringRef, StringRef Arg, SmallString<N> &Value)
+	{
+		Value = Arg;
+		return false;
+	}
+
+	StringRef getValueName() const override { return "string"; }
+
+	void anchor() override {}
+};
+
+static llvm::cl::OptionCategory   tool_category("cxxmgen");
 static llvm::cl::opt<std::string> module_name(
     llvm::cl::Positional,
     llvm::cl::value_desc("NAME"),
@@ -54,7 +70,16 @@ static llvm::cl::opt<bool> use_angle_brackets(
     llvm::cl::desc("Use angle brackets instead of quotes in include paths"),
     llvm::cl::cat(tool_category)
 );
-}  // namespace cxxmgen
+static llvm::cl::list<llvm::SmallString<256>> restrict_paths(
+    "restrict",
+    llvm::cl::ValueOptional,
+    llvm::cl::value_desc("PATH"),
+    llvm::cl::desc(
+        "Restrict declarations to those whose file location starts with one of the given paths. "
+        "If not provided, all declarations are considered."
+    ),
+    llvm::cl::cat(tool_category)
+);
 
 using namespace clang;
 using namespace cxxmgen;
@@ -70,6 +95,18 @@ int main(int argc, const char **argv)
 	if (!output_path.getNumOccurrences())
 		output_path = std::format("{}.cppm", module_name.getValue());
 
+	if (restrict_paths.getNumOccurrences()) {
+		for (auto it = restrict_paths.begin(); it != restrict_paths.end();) {
+			if (it->empty()) {
+				it = restrict_paths.erase(it);
+			} else {
+				if (auto ec = llvm::sys::fs::make_absolute(*it))
+					exit_on_err(llvm::errorCodeToError(ec));
+				llvm::sys::path::remove_dots(*it++, true);
+			}
+		}
+	}
+
 	auto generator = exit_on_err(
 	    ModuleInterfaceGenerator::make(
 	        std::span{sources},
@@ -79,7 +116,9 @@ int main(int argc, const char **argv)
 	        module_name,
 	        ns_filter,
 	        use_angle_brackets,
-	        il_header_path.empty()
+	        il_header_path.empty(),
+	        restrict_paths.getNumOccurrences() ? std::optional{std::span{restrict_paths}}
+	                                           : std::nullopt
 	    )
 	);
 

@@ -9,9 +9,12 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/ADT/StringRef.h>
 
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -201,18 +204,22 @@ void DeclSink::add_namespace_alias_declaration(
 }
 
 class DeclVisitor : public clang::RecursiveASTVisitor<DeclVisitor> {
-	DeclSink                   &decl_sink;
-	const clang::SourceManager &sm;
-	std::string_view            ns_filter;
-	bool                        skip_il; // anonymous namespaces always skipped
+	DeclSink                                              &decl_sink;
+	const clang::SourceManager                            &sm;
+	std::string_view                                       ns_filter;
+	std::optional<std::span<const llvm::SmallString<256>>> restrict_paths;
+	bool skip_il; // anonymous namespaces always skipped
 
 public:
 	DeclVisitor(
-	    DeclSink                   &generator,
-	    const clang::SourceManager &sm,
-	    std::string_view            ns_filter,
-	    bool                        skip_il
+	    DeclSink                                                     &generator,
+	    const clang::SourceManager                                   &sm,
+	    std::string_view                                              ns_filter,
+	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    bool                                                          skip_il
 	);
+
+	[[nodiscard]] bool is_location_accepted(clang::SourceLocation loc) const;
 
 	bool TraverseDecl(clang::Decl *decl);
 
@@ -262,10 +269,11 @@ class CXXMGenASTConsumer : public clang::ASTConsumer {
 
 public:
 	CXXMGenASTConsumer(
-	    const clang::CompilerInstance &ci,
-	    DeclSink                      &decl_sink,
-	    std::string_view               ns_filter,
-	    bool                           skip_il
+	    const clang::CompilerInstance                                &ci,
+	    DeclSink                                                     &decl_sink,
+	    std::string_view                                              ns_filter,
+	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    bool                                                          skip_il
 	);
 
 	void HandleTranslationUnit(clang::ASTContext &ctx) override
@@ -273,12 +281,18 @@ public:
 };
 
 class ProcessHeader : public clang::ASTFrontendAction {
-	DeclSink        &decl_sink;
-	std::string_view ns_filter;
-	bool             skip_il;
+	DeclSink                                                     &decl_sink;
+	std::string_view                                              ns_filter;
+	const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths;
+	bool                                                          skip_il;
 
 public:
-	ProcessHeader(DeclSink &decl_sink, std::string_view ns_filter, bool skip_il);
+	ProcessHeader(
+	    DeclSink                                                     &decl_sink,
+	    std::string_view                                              ns_filter,
+	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    bool                                                          skip_il
+	);
 
 protected:
 	std::unique_ptr<clang::ASTConsumer>
@@ -286,13 +300,19 @@ protected:
 };
 
 class ModuleInterfaceGenerator : public clang::tooling::FrontendActionFactory {
-	std::vector<DeclSink> decl_sinks;
-	std::string_view      ns_filter;
-	std::string           buf;
-	bool                  skip_il;
+	std::vector<DeclSink>                                  decl_sinks;
+	std::string_view                                       ns_filter;
+	std::optional<std::span<const llvm::SmallString<256>>> restrict_paths;
+	std::string                                            buf;
+	bool                                                   skip_il;
 
-	ModuleInterfaceGenerator(std::string_view ns_filter, bool skip_il) :
+	ModuleInterfaceGenerator(
+	    std::string_view                                              ns_filter,
+	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    bool                                                          skip_il
+	) :
 	    ns_filter(ns_filter),
+	    restrict_paths(restrict_paths),
 	    buf({}),
 	    skip_il(skip_il)
 	{ buf.reserve(1000); }
@@ -306,15 +326,16 @@ public:
 	        && std::same_as<std::string_view, std::tuple_element_t<1, std::ranges::range_value_t<R>>>
 	    )
 	static llvm::Expected<ModuleInterfaceGenerator> make(
-	    std::span<const T> source_paths,
-	    const R           &replace_paths,
-	    std::string_view   module_name,
-	    std::string_view   ns_filter,
-	    bool               use_angle_brackets,
-	    bool               skip_il
+	    std::span<const T>                                     source_paths,
+	    const R                                               &replace_paths,
+	    std::string_view                                       module_name,
+	    std::string_view                                       ns_filter,
+	    bool                                                   use_angle_brackets,
+	    bool                                                   skip_il,
+	    std::optional<std::span<const llvm::SmallString<256>>> restrict_paths
 	)
 	{
-		ModuleInterfaceGenerator gen{ns_filter, skip_il};
+		ModuleInterfaceGenerator gen{ns_filter, restrict_paths, skip_il};
 		gen.decl_sinks = std::vector{source_paths.size(), DeclSink{}};
 
 		// write the global module fragment
@@ -361,7 +382,11 @@ continue_outer:
 	}
 
 	std::unique_ptr<clang::FrontendAction> create() override
-	{ return std::make_unique<ProcessHeader>(decl_sinks[curr_source_idx], ns_filter, skip_il); }
+	{
+		return std::make_unique<ProcessHeader>(
+		    decl_sinks[curr_source_idx], ns_filter, restrict_paths, skip_il
+		);
+	}
 
 	llvm::Error save_module(std::string_view module_path, std::string_view il_header_path);
 };
