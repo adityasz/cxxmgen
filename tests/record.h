@@ -36,6 +36,11 @@ struct A4 {
 	operator int() const;
 };
 
+struct A5 {
+	template <int N>
+	int foo();
+};
+
 template <typename T>
 struct B {
 	consteval const char *foo() { return "b"; }
@@ -57,6 +62,8 @@ inline void A1::a() {}
 inline A2::A2() {}
 inline A3::~A3() {}
 inline A4::operator int() const { return 0; }
+
+template <int N> int A5::foo() { return N; }
 
 // Even if `using ::operator+` is not added to the module purview, this
 // definition is not discarded by clang 22.1. I do not know why, since
@@ -88,6 +95,7 @@ class D {};
 // CHECK-DAG: using ::A2;
 // CHECK-DAG: using ::A3;
 // CHECK-DAG: using ::A4;
+// CHECK-DAG: using ::A5;
 // CHECK-DAG: using ::operator+;
 // CHECK-DAG: using ::B;
 // CHECK-DAG: using ::C;
@@ -110,6 +118,7 @@ class D {};
 // CHECK-DAG: using ::A2;
 // CHECK-DAG: using ::A3;
 // CHECK-DAG: using ::A4;
+// CHECK-DAG: using ::A5;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
@@ -126,6 +135,7 @@ int main()
 	A1{}.a();
 	A2 a2{};
 	A3 a3{};
+	auto x = int(A4{}) + A5{}.foo<3>();
 	std::apply(
 	    [](auto &&...s) { (std::println("{}", s), ...); },
 	    std::tuple{

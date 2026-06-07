@@ -224,10 +224,18 @@ WALKUPFROM_DECL(Template, {
 })
 
 WALKUPFROM_DECL(FunctionTemplate, {
-	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(decl->getTemplatedDecl()))
+	auto *fd = decl->getTemplatedDecl();
+	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(fd)) {
 		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
-	else
+	} else if (fd->isCXXClassMember()) {
+		auto *parent = static_cast<CXXRecordDecl *>(fd->getDeclContext());
+		with_split_qualified_name(parent->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
+			if (!is_location_accepted(parent->getLocation()))
+				decl_sink.add_using_declaration<false>(ns, unq_id);
+		});
+	} else {
 		handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
+	}
 })
 
 WALKUPFROM_DECL(VarTemplate, {
