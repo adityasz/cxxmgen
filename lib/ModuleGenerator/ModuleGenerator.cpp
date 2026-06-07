@@ -26,6 +26,7 @@ NamespaceRecord<Global> &NamespaceRecord<Global>::merge(const NamespaceRecord &o
 {
 	declarations.insert_range(other.declarations);
 	unqualified_ids.insert_range(other.unqualified_ids);
+	namespace_aliases.insert_range(other.namespace_aliases);
 	for (auto &[name, ns_map] : other.namespace_name_to_record_map)
 		namespace_name_to_record_map[name].merge(ns_map);
 	return *this;
