@@ -9,7 +9,6 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/ADT/StringRef.h>
 
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -20,17 +19,16 @@
 #include <utility>
 #include <vector>
 
-template <int N>
-struct llvm::DenseMapInfo<llvm::SmallString<N>> {
-	static SmallString<N> getEmptyKey() { return SmallString<N>{"\xFE"}; }
+template <>
+struct llvm::DenseMapInfo<std::string> {
+	static std::string getEmptyKey() { return std::string{"\xFE"}; }
 
-	static SmallString<N> getTombstoneKey() { return SmallString<N>{"\xFF"}; }
+	static std::string getTombstoneKey() { return std::string{"\xFF"}; }
 
-	static unsigned getHashValue(const SmallString<N> &Val)
+	static unsigned getHashValue(const std::string &Val)
 	{ return DenseMapInfo<StringRef>::getHashValue(Val); }
 
-	static bool isEqual(const SmallString<N> &LHS, const SmallString<N> &RHS)
-	{ return LHS == RHS; }
+	static bool isEqual(const std::string &LHS, const std::string &RHS) { return LHS == RHS; }
 };
 
 namespace cxxmgen {
@@ -46,10 +44,10 @@ concept Range =
 
 template <bool Global = false>
 class NamespaceRecord {
-	llvm::StringMap<NamespaceRecord<>> namespace_name_to_record_map;
-	llvm::StringSet<>                  unqualified_ids;
-	llvm::StringSet<>                  declarations;
-	llvm::DenseSet<std::pair<llvm::SmallString<16>, llvm::SmallString<16>>> namespace_aliases;
+	llvm::StringMap<NamespaceRecord<>>                  namespace_name_to_record_map;
+	llvm::StringSet<>                                   unqualified_ids;
+	llvm::StringSet<>                                   declarations;
+	llvm::DenseSet<std::pair<std::string, std::string>> namespace_aliases;
 
 public:
 	[[nodiscard]] bool empty() const;
@@ -65,7 +63,7 @@ public:
 	void add_unqualified_id(llvm::StringRef id) { unqualified_ids.insert(id); }
 
 	void add_namespace_alias(llvm::StringRef alias, llvm::StringRef target)
-	{ namespace_aliases.insert({alias, target}); }
+	{ namespace_aliases.insert({std::string{alias}, std::string{target}}); }
 
 	NamespaceRecord &merge(const NamespaceRecord &other);
 
@@ -118,14 +116,8 @@ void NamespaceRecord<Global>::write_impl(
 		buf += "\n";
 	}
 
-	for (const auto &[alias, target] : namespace_aliases) {
-		std::format_to(
-		    std::back_inserter(buf),
-		    "namespace {} = {};\n",
-		    std::string_view{alias},
-		    std::string_view{target}
-		);
-	}
+	for (const auto &[alias, target] : namespace_aliases)
+		std::format_to(std::back_inserter(buf), "namespace {} = {};\n", alias, target);
 
 	for (const auto &[name, ns] : namespace_name_to_record_map) {
 		if constexpr (!flatten)
