@@ -262,10 +262,9 @@ WALKUPFROM_DECL(TypedefName, {
 
 WALKUPFROM_DECL(Enum, {
 	if (decl->isThisDeclarationADefinition()) {
-		if (decl->getDeclName().isEmpty()) {
-			for (auto enumerator : decl->enumerators()) {
+		if (unqualified_id.empty()) {
+			for (auto enumerator : decl->enumerators())
 				decl_sink.add_using_declaration(nested_name_specifier, enumerator->getName());
-			}
 		} else {
 			decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 		}
@@ -273,8 +272,8 @@ WALKUPFROM_DECL(Enum, {
 })
 
 WALKUPFROM_DECL(CXXRecord, {
-	// ignore forward declarations
-	if (decl->isThisDeclarationADefinition())
+	// ignore forward declarations and typedef struct
+	if (decl->isThisDeclarationADefinition() && !unqualified_id.empty())
 		decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
 })
 

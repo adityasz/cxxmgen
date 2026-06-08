@@ -25,7 +25,10 @@ namespace B = A;
 
 class C {};
 typedef C C1;
+
 using C2 = C;
+
+typedef struct {} D;
 //--- bar.h
 #pragma once
 
@@ -58,6 +61,7 @@ namespace Y = X;
 // CHECK-DAG:  using ::C;
 // CHECK-DAG:  using ::C1;
 // CHECK-DAG:  using ::C2;
+// CHECK-DAG:  using ::D;
 // CHECK-DAG:  namespace B = A;
 // CHECK-NEXT: }
 //--- bar_expected.cppm
@@ -96,6 +100,7 @@ int main()
 	    std::tuple{
 	        typeid(C1{}).name(),
 	        typeid(C2{}).name(),
+			typeid(D{}).name(),
 	        typeid(Y::X2::C1{}).name(),
 	        typeid(Y::X2::C2{}).name()
 	    }
