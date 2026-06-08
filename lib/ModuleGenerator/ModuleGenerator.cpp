@@ -205,6 +205,7 @@ void DeclVisitor::handle_possibly_il_decl(
 			SmallString<256>          declaration;
 			llvm::raw_svector_ostream rso(declaration);
 			decl->print(rso);
+			rso << ';'; // redundant after static function definitions; don't care
 			decl_sink.add_declaration<true>(nested_name_specifier, declaration);
 		}
 	} else {

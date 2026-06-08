@@ -2,12 +2,14 @@
 // RUN: split-file %s %t
 // RUN: cd %t
 //
-// RUN: %cxxmgen foo foo.h --replace-path %t/ "" --restrict -- -std=c++26 -x c++-header
+// RUN: %cxxmgen foo foo.h --replace-path %t/ "" --restrict --internal-linkage-as-header foo_internal.h -- -std=c++26 -x c++-header
 // RUN: %cxxmgen bar bar.h --replace-path %t/ "" --restrict -- -std=c++26 -x c++-header
 // RUN: FileCheck foo_expected.cppm < foo.cppm
 // RUN: FileCheck bar_expected.cppm < bar.cppm
+// RUN: FileCheck foo_internal_expected.h < foo_internal.h
 // RUN: %check_line_count foo_expected.cppm foo.cppm
 // RUN: %check_line_count bar_expected.cppm bar.cppm
+// RUN: %check_line_count foo_internal_expected.h foo_internal.h
 //
 // RUN: %cc -std=c++26 %mod_flags --precompile foo.cppm
 // RUN: %cc -std=c++26 %mod_flags --precompile bar.cppm
@@ -71,6 +73,10 @@ inline T *x<T *> = &a;
 // CHECK-NEXT: export {
 // CHECK-NEXT: using ::x;
 // CHECK-NEXT: }
+//--- foo_internal_expected.h
+// CHECK-DAG: constexpr int i = 5;
+// CHECK-DAG: static int j = 6;
+// CHECK-DAG: static thread_local int k = 7;
 //--- main_header.cpp
 #include "foo.h"
 #include "bar.h"
