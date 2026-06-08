@@ -24,7 +24,16 @@ enum E { X };
 enum { Y };
 enum class E2 { X };
 enum struct E3 { X };
+
+namespace {
+	enum E4 { Z, W };
+}
+
 } // namespace foo
+
+namespace {
+	enum E4 { Z, W };
+}
 
 enum E { X };
 enum { Y };

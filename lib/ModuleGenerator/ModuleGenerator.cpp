@@ -12,6 +12,62 @@ using namespace cxxmgen;
 using namespace clang;
 using namespace tooling;
 
+/// If the qualified name is NS1::...::NSn::C1::...::Cn, where NSi are
+/// namespaces and Ci are classes, this function returns {NS1, ..., NSn}
+/// and C1; exporting C1 is sufficient. In case of any NSi being anonymous,
+/// returns `std::nullopt`.
+///
+/// `decl` must have global/namespace lexical scope.
+//
+// Adapted from clang::NamedDecl::printNestedNameSpecifier()
+static std::optional<std::pair<SmallVector<StringRef, 3>, std::string>>
+split_qualified_name(const NamedDecl *decl)
+{
+	assert(!isa<NamespaceDecl>(decl));
+
+	SmallVector<const DeclContext *, 8> contexts;
+
+	auto name_in_scope = decl->getDeclName();
+	for (const auto *ctx = decl->getDeclContext(); ctx; ctx = ctx->getParent()) {
+		if (ctx->isInlineNamespace()
+		    && name_in_scope
+		    && cast<NamespaceDecl>(ctx)->isRedundantInlineQualifierFor(name_in_scope)) {
+			continue;
+		}
+
+		if (ctx->isTransparentContext())
+			continue;
+
+		if (const auto *ns = dyn_cast<NamespaceDecl>(ctx); ns && ns->isAnonymousNamespace())
+			return {};
+
+		if (const auto *nd = dyn_cast<NamedDecl>(ctx)) {
+			contexts.push_back(ctx);
+			name_in_scope = nd->getDeclName();
+		}
+	}
+
+	auto last_non_ns = std::ranges::find_last_if_not(contexts, [](const auto *ctx) {
+		return dyn_cast<NamespaceDecl>(ctx);
+	});
+	if (last_non_ns.empty()) {
+		return {std::make_pair(
+		    contexts | std::views::reverse | std::views::transform([](const auto *ctx) {
+			    return cast<NamedDecl>(ctx)->getName();
+		    }) | std::ranges::to<SmallVector<StringRef, 3>>(),
+		    decl->getNameAsString()
+		)};
+	}
+	return {std::make_pair(
+	    last_non_ns
+	        | std::views::drop(1)
+	        | std::views::reverse
+	        | std::views::transform([](const auto *ctx) { return cast<NamedDecl>(ctx)->getName(); })
+	        | std::ranges::to<SmallVector<StringRef, 3>>(),
+	    cast<NamedDecl>(last_non_ns.front())->getNameAsString()
+	)};
+}
+
 template <bool Global>
 bool NamespaceRecord<Global>::empty() const
 {
@@ -19,6 +75,17 @@ bool NamespaceRecord<Global>::empty() const
 	       && unqualified_ids.empty()
 	       && declarations.empty()
 	       && namespace_aliases.empty();
+}
+
+template <bool Global>
+NamespaceRecord<> &
+NamespaceRecord<Global>::namespace_record(SmallVectorImpl<StringRef> &nested_name_specifier)
+{
+	assert(!nested_name_specifier.empty());
+	std::reference_wrapper record = namespace_name_to_record_map[nested_name_specifier.front()];
+	for (auto &&ns : nested_name_specifier | std::views::drop(1))
+		record = record.get()[ns];
+	return record;
 }
 
 template <bool Global>
@@ -79,19 +146,35 @@ DeclSink &DeclSink::merge(const DeclSink &other)
 	return *this;
 }
 
+void DeclSink::add_namespace_alias_declaration(
+    SmallVectorImpl<StringRef> &nested_name_specifier, StringRef alias, StringRef target
+)
+{
+	with_namespace_record<false, true>(nested_name_specifier, [&](auto &record) {
+		record.add_namespace_alias(alias, target);
+	});
+}
+
 DeclVisitor::DeclVisitor(
     DeclSink                                               &generator,
     const SourceManager                                    &sm,
     std::string_view                                        ns_filter,
-    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    const std::optional<std::span<const SmallString<128>>> &restrict_paths,
     bool                                                    skip_il
 ) :
     decl_sink(generator),
     sm(sm),
-    ns_filter(ns_filter),
+    ns_filter({}),
     restrict_paths(restrict_paths),
     skip_il(skip_il)
-{}
+{
+	this->ns_filter = ns_filter
+	                  | std::views::split(std::string_view{"::"})
+	                  | std::views::transform([](auto sv) -> StringRef {
+		                    return StringRef{sv.data(), sv.size()};
+	                    })
+	                  | std::ranges::to<SmallVector<StringRef, 8>>();
+}
 
 bool DeclVisitor::is_location_accepted(SourceLocation loc) const
 {
@@ -102,7 +185,7 @@ bool DeclVisitor::is_location_accepted(SourceLocation loc) const
 	auto filename = sm.getFilename(loc);
 	if (filename.empty())
 		return false;
-	SmallString<256> path(filename);
+	SmallString<128> path(filename);
 	if (llvm::sys::fs::make_absolute(path))
 		return false;
 	llvm::sys::path::remove_dots(path, true);
@@ -111,14 +194,22 @@ bool DeclVisitor::is_location_accepted(SourceLocation loc) const
 	});
 }
 
-// TODO: Remove the getQualifiedNameAsString calls and manually get qualified name
-template <typename F>
-static decltype(auto) with_split_qualified_name(std::string q_name, F &&f)
+void DeclVisitor::handle_possibly_il_decl(
+    const NamedDecl            *decl,
+    SmallVectorImpl<StringRef> &nested_name_specifier,
+    StringRef                   unqualified_id
+) const
 {
-	SmallVector<StringRef> parts;
-	for (const auto &ns : std::views::split(q_name, std::string_view("::")))
-		parts.emplace_back(StringRef{ns.data(), ns.size()});
-	return std::forward<F>(f)(parts | std::views::take(parts.size() - 1), parts.back());
+	if (decl->getLinkageInternal() == Linkage::Internal) {
+		if (!skip_il) {
+			SmallString<256>          declaration;
+			llvm::raw_svector_ostream rso(declaration);
+			decl->print(rso);
+			decl_sink.add_declaration<true>(nested_name_specifier, declaration);
+		}
+	} else {
+		decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
+	}
 }
 
 bool DeclVisitor::TraverseDecl(Decl *decl)
@@ -145,16 +236,14 @@ bool DeclVisitor::TraverseDecl(Decl *decl)
 #define WALKUPFROM_DECL(TYPE, ...)                                                                \
 	bool DeclVisitor::WalkUpFrom##TYPE##Decl(TYPE##Decl *decl)                                    \
 	{                                                                                             \
-		if (decl->isImplicit()                                                                    \
-		    || !decl->getQualifiedNameAsString().contains(ns_filter)                              \
-		    || !is_location_accepted(decl->getLocation())) {                                      \
+		if (decl->isImplicit() || !is_location_accepted(decl->getLocation()))                     \
 			return true;                                                                          \
+		if (auto decl_q_name = split_qualified_name(decl)) {                                      \
+			auto [nested_name_specifier, unqualified_id] = *decl_q_name;                          \
+			if (std::ranges::mismatch(ns_filter, nested_name_specifier).in1 == ns_filter.end()) { \
+				__VA_ARGS__;                                                                      \
+			}                                                                                     \
 		}                                                                                         \
-		with_split_qualified_name(                                                                \
-		    decl->getQualifiedNameAsString(),                                                     \
-		    [&]([[maybe_unused]] auto nested_name_specifier,                                      \
-		        [[maybe_unused]] auto unqualified_id) { __VA_ARGS__; }                            \
-		);                                                                                        \
 		return true;                                                                              \
 	}
 
@@ -197,27 +286,31 @@ WALKUPFROM_DECL(Function, {
 })
 
 WALKUPFROM_DECL(CXXDeductionGuide, {
-	if (auto *template_decl = decl->getDeducedTemplate()) {
-		if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
-			with_split_qualified_name(
-			    redecl_template->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
-				    if (!is_location_accepted(redecl_template->getLocation()))
-					    decl_sink.add_using_declaration<false>(ns, unq_id);
-			    }
-			);
-		}
+	auto *template_decl = decl->getDeducedTemplate();
+	if (auto *redecl_template = dyn_cast<RedeclarableTemplateDecl>(template_decl)) {
+		auto [ns, unq_id] = *split_qualified_name(redecl_template);
+		if (!is_location_accepted(redecl_template->getLocation()))
+			decl_sink.add_using_declaration<false>(ns, unq_id);
 	}
 })
 
 WALKUPFROM_DECL(CXXMethod, {
-	auto parent = decl->getParent();
-	with_split_qualified_name(parent->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
-		if (!is_location_accepted(parent->getLocation()))
-			decl_sink.add_using_declaration<false>(ns, unq_id);
-	});
+	auto parent       = decl->getParent();
+	auto [ns, unq_id] = *split_qualified_name(parent);
+	if (!is_location_accepted(parent->getLocation()))
+		decl_sink.add_using_declaration<false>(ns, unq_id);
 })
 
-WALKUPFROM_DECL(Var, { handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id); })
+WALKUPFROM_DECL(Var, {
+	if (decl->isStaticDataMember()) {
+		auto *parent      = static_cast<CXXRecordDecl *>(decl->getDeclContext());
+		auto [ns, unq_id] = *split_qualified_name(parent);
+		if (!is_location_accepted(parent->getLocation()))
+			decl_sink.add_using_declaration<false>(ns, unq_id);
+	} else {
+		handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
+	}
+})
 
 WALKUPFROM_DECL(Template, {
 	decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
@@ -228,18 +321,25 @@ WALKUPFROM_DECL(FunctionTemplate, {
 	if (auto *deduction_guide = dyn_cast<CXXDeductionGuideDecl>(fd)) {
 		WalkUpFromCXXDeductionGuideDecl(deduction_guide);
 	} else if (fd->isCXXClassMember()) {
-		auto *parent = static_cast<CXXRecordDecl *>(fd->getDeclContext());
-		with_split_qualified_name(parent->getQualifiedNameAsString(), [&](auto ns, auto unq_id) {
-			if (!is_location_accepted(parent->getLocation()))
-				decl_sink.add_using_declaration<false>(ns, unq_id);
-		});
+		auto *parent      = static_cast<CXXRecordDecl *>(fd->getDeclContext());
+		auto [ns, unq_id] = *split_qualified_name(parent);
+		if (!is_location_accepted(parent->getLocation()))
+			decl_sink.add_using_declaration<false>(ns, unq_id);
 	} else {
 		handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
 	}
 })
 
 WALKUPFROM_DECL(VarTemplate, {
-	handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
+	auto *vd = decl->getTemplatedDecl();
+	if (vd->isStaticDataMember()) {
+		auto *parent      = static_cast<CXXRecordDecl *>(vd->getDeclContext());
+		auto [ns, unq_id] = *split_qualified_name(parent);
+		if (!is_location_accepted(parent->getLocation()))
+			decl_sink.add_using_declaration<false>(ns, unq_id);
+	} else {
+		handle_possibly_il_decl(decl, nested_name_specifier, unqualified_id);
+	}
 })
 
 #undef WALKUPFROM_DECL
@@ -248,7 +348,7 @@ CXXMGenASTConsumer::CXXMGenASTConsumer(
     const CompilerInstance                                 &ci,
     DeclSink                                               &decl_sink,
     std::string_view                                        ns_filter,
-    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    const std::optional<std::span<const SmallString<128>>> &restrict_paths,
     bool                                                    skip_il
 ) :
     visitor(decl_sink, ci.getSourceManager(), ns_filter, restrict_paths, skip_il)
@@ -257,7 +357,7 @@ CXXMGenASTConsumer::CXXMGenASTConsumer(
 ProcessHeader::ProcessHeader(
     DeclSink                                               &decl_sink,
     std::string_view                                        ns_filter,
-    const std::optional<std::span<const SmallString<256>>> &restrict_paths,
+    const std::optional<std::span<const SmallString<128>>> &restrict_paths,
     bool                                                    skip_il
 ) :
     decl_sink(decl_sink),

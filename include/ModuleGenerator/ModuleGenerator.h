@@ -9,7 +9,6 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/ADT/StringRef.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -35,13 +34,6 @@ namespace cxxmgen {
 
 extern thread_local size_t curr_source_idx;
 
-template <typename R, typename T>
-concept Range =
-    std::ranges::forward_range<R>
-    && std::constructible_from<T, std::ranges::range_reference_t<R>>
-    && std::
-        derived_from<std::remove_cvref_t<R>, std::ranges::view_interface<std::remove_cvref_t<R>>>;
-
 template <bool Global = false>
 class NamespaceRecord {
 	llvm::StringMap<NamespaceRecord<>>                  namespace_name_to_record_map;
@@ -55,8 +47,8 @@ public:
 	NamespaceRecord<> &operator[](llvm::StringRef name)
 	{ return namespace_name_to_record_map[name]; }
 
-	template <Range<llvm::StringRef> R>
-	NamespaceRecord<> &namespace_record(const R &nested_name_specifier);
+	NamespaceRecord<> &
+	namespace_record(llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier);
 
 	void add_declaration(llvm::StringRef declaration) { declarations.insert(declaration); }
 
@@ -83,17 +75,6 @@ private:
 
 extern template class NamespaceRecord<true>;
 extern template class NamespaceRecord<false>;
-
-template <bool Global>
-template <Range<llvm::StringRef> R>
-NamespaceRecord<> &NamespaceRecord<Global>::namespace_record(const R &nested_name_specifier)
-{
-	assert(!nested_name_specifier.empty());
-	std::reference_wrapper record = namespace_name_to_record_map[nested_name_specifier.front()];
-	for (auto &&ns : nested_name_specifier | std::views::drop(1))
-		record = record.get()[ns];
-	return record;
-}
 
 template <bool Global>
 template <bool flatten>
@@ -133,26 +114,34 @@ struct DeclSink {
 	NamespaceRecord<true> global_ns;
 	NamespaceRecord<true> il_global_ns;
 
-	template <bool internal_linkage = false, bool exported = true, Range<llvm::StringRef> R>
-	void add_declaration(const R &nested_name_specifier, llvm::StringRef declaration);
+	template <bool internal_linkage = false, bool exported = true>
+	void add_declaration(
+	    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, llvm::StringRef declaration
+	);
 
-	template <bool exported = true, Range<llvm::StringRef> R>
-	void add_using_declaration(const R &nested_name_specifier, llvm::StringRef q_name);
+	template <bool exported = true>
+	void add_using_declaration(
+	    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, llvm::StringRef q_name
+	);
 
-	template <Range<llvm::StringRef> R>
 	void add_namespace_alias_declaration(
-	    const R &nested_name_specifier, llvm::StringRef alias, llvm::StringRef target
+	    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier,
+	    llvm::StringRef                         alias,
+	    llvm::StringRef                         target
 	);
 
 	DeclSink &merge(const DeclSink &other);
 
 private:
-	template <bool internal_linkage, bool exported, Range<llvm::StringRef> R, typename F>
-	void with_namespace_record(const R &nested_name_specifier, F &&f);
+	template <bool internal_linkage, bool exported, typename F>
+	void
+	with_namespace_record(llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, F &&f);
 };
 
-template <bool internal_linkage, bool exported, Range<llvm::StringRef> R, typename F>
-void DeclSink::with_namespace_record(const R &nested_name_specifier, F &&f)
+template <bool internal_linkage, bool exported, typename F>
+void DeclSink::with_namespace_record(
+    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, F &&f
+)
 {
 	static_assert(!internal_linkage || (internal_linkage && exported));
 	NamespaceRecord<true> &global = [&]() -> NamespaceRecord<true> & {
@@ -169,37 +158,31 @@ void DeclSink::with_namespace_record(const R &nested_name_specifier, F &&f)
 		std::forward<F>(f)(global.namespace_record(nested_name_specifier));
 }
 
-template <bool internal_linkage, bool exported, Range<llvm::StringRef> R>
-void DeclSink::add_declaration(const R &nested_name_specifier, llvm::StringRef declaration)
+template <bool internal_linkage, bool exported>
+void DeclSink::add_declaration(
+    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, llvm::StringRef declaration
+)
 {
 	with_namespace_record<internal_linkage, exported>(nested_name_specifier, [&](auto &record) {
 		record.add_declaration(declaration);
 	});
 }
 
-template <bool exported, Range<llvm::StringRef> R>
-void DeclSink::add_using_declaration(const R &nested_name_specifier, llvm::StringRef q_name)
+template <bool exported>
+void DeclSink::add_using_declaration(
+    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier, llvm::StringRef q_name
+)
 {
 	with_namespace_record<false, exported>(nested_name_specifier, [&](auto &record) {
 		record.add_unqualified_id(q_name);
 	});
 }
 
-template <Range<llvm::StringRef> R>
-void DeclSink::add_namespace_alias_declaration(
-    const R &nested_name_specifier, llvm::StringRef alias, llvm::StringRef target
-)
-{
-	with_namespace_record<false, true>(nested_name_specifier, [&](auto &record) {
-		record.add_namespace_alias(alias, target);
-	});
-}
-
 class DeclVisitor : public clang::RecursiveASTVisitor<DeclVisitor> {
 	DeclSink                                              &decl_sink;
 	const clang::SourceManager                            &sm;
-	std::string_view                                       ns_filter;
-	std::optional<std::span<const llvm::SmallString<256>>> restrict_paths;
+	llvm::SmallVector<llvm::StringRef, 8>                  ns_filter;
+	std::optional<std::span<const llvm::SmallString<128>>> restrict_paths;
 	bool skip_il; // anonymous namespaces always skipped
 
 public:
@@ -207,7 +190,7 @@ public:
 	    DeclSink                                                     &generator,
 	    const clang::SourceManager                                   &sm,
 	    std::string_view                                              ns_filter,
-	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths,
 	    bool                                                          skip_il
 	);
 
@@ -231,30 +214,12 @@ public:
 #undef WALKUPFROM_DECL
 
 private:
-	template <Range<llvm::StringRef> R>
 	void handle_possibly_il_decl(
-	    const clang::NamedDecl *decl,
-	    const R                &nested_name_specifier,
-	    llvm::StringRef         unqualified_id
-	);
+	    const clang::NamedDecl                 *decl,
+	    llvm::SmallVectorImpl<llvm::StringRef> &nested_name_specifier,
+	    llvm::StringRef                         unqualified_id
+	) const;
 };
-
-template <Range<llvm::StringRef> R>
-void DeclVisitor::handle_possibly_il_decl(
-    const clang::NamedDecl *decl, const R &nested_name_specifier, llvm::StringRef unqualified_id
-)
-{
-	if (decl->getLinkageInternal() == clang::Linkage::Internal) {
-		if (!skip_il) {
-			llvm::SmallString<256>    declaration;
-			llvm::raw_svector_ostream rso(declaration);
-			decl->print(rso);
-			decl_sink.add_declaration<true>(nested_name_specifier, declaration);
-		}
-	} else {
-		decl_sink.add_using_declaration(nested_name_specifier, unqualified_id);
-	}
-}
 
 class CXXMGenASTConsumer : public clang::ASTConsumer {
 	DeclVisitor visitor;
@@ -264,7 +229,7 @@ public:
 	    const clang::CompilerInstance                                &ci,
 	    DeclSink                                                     &decl_sink,
 	    std::string_view                                              ns_filter,
-	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths,
 	    bool                                                          skip_il
 	);
 
@@ -275,14 +240,14 @@ public:
 class ProcessHeader : public clang::ASTFrontendAction {
 	DeclSink                                                     &decl_sink;
 	std::string_view                                              ns_filter;
-	const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths;
+	const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths;
 	bool                                                          skip_il;
 
 public:
 	ProcessHeader(
 	    DeclSink                                                     &decl_sink,
 	    std::string_view                                              ns_filter,
-	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths,
 	    bool                                                          skip_il
 	);
 
@@ -294,13 +259,13 @@ protected:
 class ModuleInterfaceGenerator : public clang::tooling::FrontendActionFactory {
 	std::vector<DeclSink>                                  decl_sinks;
 	std::string_view                                       ns_filter;
-	std::optional<std::span<const llvm::SmallString<256>>> restrict_paths;
+	std::optional<std::span<const llvm::SmallString<128>>> restrict_paths;
 	std::string                                            buf;
 	bool                                                   skip_il;
 
 	ModuleInterfaceGenerator(
 	    std::string_view                                              ns_filter,
-	    const std::optional<std::span<const llvm::SmallString<256>>> &restrict_paths,
+	    const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths,
 	    bool                                                          skip_il
 	) :
 	    ns_filter(ns_filter),
@@ -324,7 +289,7 @@ public:
 	    std::string_view                                       ns_filter,
 	    bool                                                   use_angle_brackets,
 	    bool                                                   skip_il,
-	    std::optional<std::span<const llvm::SmallString<256>>> restrict_paths
+	    std::optional<std::span<const llvm::SmallString<128>>> restrict_paths
 	)
 	{
 		ModuleInterfaceGenerator gen{ns_filter, restrict_paths, skip_il};

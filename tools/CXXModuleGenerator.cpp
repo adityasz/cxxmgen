@@ -70,7 +70,7 @@ static llvm::cl::opt<bool> use_angle_brackets(
     llvm::cl::desc("Use angle brackets instead of quotes in include paths"),
     llvm::cl::cat(tool_category)
 );
-static llvm::cl::list<llvm::SmallString<256>> restrict_paths(
+static llvm::cl::list<llvm::SmallString<128>> restrict_paths(
     "restrict",
     llvm::cl::ValueOptional,
     llvm::cl::value_desc("PATH"),
