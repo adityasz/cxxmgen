@@ -283,13 +283,13 @@ public:
 	        && std::same_as<std::string_view, std::tuple_element_t<1, std::ranges::range_value_t<R>>>
 	    )
 	static llvm::Expected<ModuleInterfaceGenerator> make(
-	    std::span<const T>                                     source_paths,
-	    const R                                               &replace_paths,
-	    std::string_view                                       module_name,
-	    std::string_view                                       ns_filter,
-	    bool                                                   use_angle_brackets,
-	    bool                                                   skip_il,
-	    std::optional<std::span<const llvm::SmallString<128>>> restrict_paths
+	    std::span<const T>                                            source_paths,
+	    const R                                                      &replace_paths,
+	    std::string_view                                              module_name,
+	    std::string_view                                              ns_filter,
+	    bool                                                          use_angle_brackets,
+	    bool                                                          skip_il,
+	    const std::optional<std::span<const llvm::SmallString<128>>> &restrict_paths
 	)
 	{
 		ModuleInterfaceGenerator gen{ns_filter, restrict_paths, skip_il};
