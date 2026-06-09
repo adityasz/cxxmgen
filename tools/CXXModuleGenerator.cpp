@@ -1,6 +1,18 @@
+#ifdef BOOTSTRAP
+#include <clang/Tooling/CommonOptionsParser.h>
+#include <clang/Tooling/Tooling.h>
+#include <llvm/ADT/SmallString.h>
+#include <llvm/Support/CommandLine.h>
+#include <llvm/Support/ThreadPool.h>
+#include <llvm/Support/raw_ostream.h>
+import std;
+#else
 import std;
 import clang.Tooling;
+import llvm.ADT;
 import llvm.Support;
+#endif
+
 import ModuleGenerator;
 
 template <unsigned N>

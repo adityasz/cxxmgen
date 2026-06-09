@@ -1,14 +1,28 @@
 module;
 
 #include <cassert>
+#ifdef BOOTSTRAP
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/Decl.h>
+#include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/FrontendAction.h>
+#include <clang/Tooling/Tooling.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/Support/raw_ostream.h>
+#endif
 
 module ModuleGenerator;
 
 import std;
+
+#ifndef BOOTSTRAP
 import clang.AST;
 import clang.Tooling;
 import llvm.ADT;
 import llvm.Support;
+#endif
 
 thread_local size_t cxxmgen::curr_source_idx = 0;
 

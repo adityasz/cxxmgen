@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 4.3)
 
-project(cxx-module-generator LANGUAGES C CXX)
+project(cxxmgen
+    VERSION 0.1.0
+    LANGUAGES C CXX
+)
 
 set(CMAKE_CXX_MODULE_STD 1)
 set(CMAKE_CXX_STANDARD 26)
@@ -8,73 +11,64 @@ set(CMAKE_CXX_SCAN_FOR_MODULES ON)
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wpedantic -Wextra -march=native")
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fsanitize=address,leak,undefined")
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 
-include(CheckIPOSupported)
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(AddCXXMGen)
+include(cxxmgen)
 
-function(cxxmgen_add_library target_name)
-    cmake_parse_arguments(ARG
-        ""
-        "MODULES_DIR"
-        "MODULES;LINK_LIBS"
-        ${ARGN}
-    )
+option(BOOTSTRAP "" ON)
 
-    set(srcs)
-    set(private_modules)
-    foreach (arg ${ARG_UNPARSED_ARGUMENTS})
-        if (arg MATCHES "\.cppm$")
-            list(APPEND private_modules ${arg})
-        else ()
-            list(APPEND srcs ${arg})
-        endif ()
-    endforeach ()
+if(BOOTSTRAP)
+    add_compile_definitions(BOOTSTRAP)
+elseif(NOT DEFINED CXXMGEN_EXECUTABLE)
+    set(CXXMGEN_EXECUTABLE "${CMAKE_BINARY_DIR}/tools/cxxmgen${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
+if(DEFINED CXXMGEN_EXECUTABLE AND NOT EXISTS "${CXXMGEN_EXECUTABLE}")
+    message(FATAL_ERROR "cxxmgen not found at ${CXXMGEN_EXECUTABLE}.")
+endif()
 
-    if (srcs)
-        add_library(${target_name} OBJECT ${srcs})
-    else ()
-        add_library(${target_name} OBJECT)
-    endif ()
-    if (private_modules)
-        target_sources(${target_name}
-            PRIVATE
-            FILE_SET private_modules_${target_name}
-            TYPE CXX_MODULES
-            BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-            FILES ${private_modules}
-        )
-    endif ()
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
 
-    if (ARG_MODULES)
-        if (NOT DEFINED ARG_MODULES_DIR)
-            set(ARG_MODULES_DIR "${CMAKE_SOURCE_DIR}/modules/${target_name}/")
-        endif ()
-        list(TRANSFORM ARG_MODULES PREPEND ${ARG_MODULES_DIR}/
-            OUTPUT_VARIABLE module_files)
-        target_sources(${target_name}
-            PUBLIC
-            FILE_SET public_modules_${target_name}
-            TYPE CXX_MODULES
-            BASE_DIRS ${ARG_MODULES_DIR}
-            FILES ${module_files}
-        )
-    endif ()
-
-    if (ARG_LINK_LIBS)
-        cmake_parse_arguments(LINK_LIBS_ARG
-            ""
-            ""
-            "PUBLIC;PRIVATE"
-            ${ARG_LINK_LIBS}
-        )
-        foreach (link_lib ${LINK_LIBS_ARG_PUBLIC})
-            target_link_libraries(${target_name} PUBLIC ${link_lib})
-        endforeach ()
-        foreach (link_lib ${LINK_LIBS_ARG_PRIVATE})
-            target_link_libraries(${target_name} PRIVATE ${link_lib})
-        endforeach ()
-    endif ()
-endfunction()
+if(BOOTSTRAP)
+	set(libs clang-cpp LLVM)
+else()
+    include(generate_modules)
+	set(libs clang_modules llvm_modules)
+endif()
 
 add_subdirectory(lib)
 add_subdirectory(tools)
 add_subdirectory(tests)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(CXXMGEN_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/cxxmgen")
+
+configure_package_config_file(
+    cmake/cxxmgenConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/cxxmgenConfig.cmake"
+    INSTALL_DESTINATION "${CXXMGEN_INSTALL_CMAKEDIR}"
+)
+
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/cxxmgenConfigVersion.cmake"
+    COMPATIBILITY SameMajorVersion
+)
+
+install(
+    EXPORT cxxmgenTargets
+    FILE cxxmgenTargets.cmake
+    NAMESPACE cxxmgen::
+    DESTINATION "${CXXMGEN_INSTALL_CMAKEDIR}"
+)
+
+install(
+    FILES
+        cmake/cxxmgen.cmake
+        "${CMAKE_CURRENT_BINARY_DIR}/cxxmgenConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/cxxmgenConfigVersion.cmake"
+    DESTINATION "${CXXMGEN_INSTALL_CMAKEDIR}"
+)

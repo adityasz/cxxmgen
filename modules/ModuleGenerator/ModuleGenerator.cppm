@@ -1,11 +1,28 @@
+module;
+
+#ifdef BOOTSTRAP
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/Decl.h>
+#include <clang/AST/RecursiveASTVisitor.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/FrontendAction.h>
+#include <clang/Tooling/Tooling.h>
+#include <llvm/ADT/StringRef.h>
+#endif
+
 export module ModuleGenerator;
 
 import std;
+
+#ifndef BOOTSTRAP
 import clang.AST;
+import clang.Basic;
 import clang.Frontend;
 import clang.Tooling;
 import llvm.ADT;
 import llvm.Support;
+#endif
 
 using std::size_t;
 
