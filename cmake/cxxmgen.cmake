@@ -7,12 +7,13 @@
 #     [RESTRICT_PATHS <PATH>...]
 #     [NAMESPACE <NESTED-NAME-SPECIFIER>]
 #     [ANGLE_BRACKETS]
+#     [JOBS <JOBS>]
 #     [CLANG_OPTS <OPT>...]
 # )
 function(cxxmgen module_name)
     cmake_parse_arguments(ARG
         "RESTRICT;ANGLE_BRACKETS"
-        "OUTPUT;IL_HEADER;NAMESPACE"
+        "OUTPUT;IL_HEADER;NAMESPACE;JOBS"
         "HEADERS;REPLACE_PATHS;RESTRICT_PATHS;CLANG_OPTS"
         ${ARGN}
     )
@@ -65,6 +66,12 @@ function(cxxmgen module_name)
         foreach(path IN LISTS ARG_RESTRICT_PATHS)
             list(APPEND cmd --restrict=${path})
         endforeach()
+    endif()
+
+    if(DEFINED ARG_JOBS)
+        list(APPEND cmd -j ${ARG_JOBS})
+    else()
+        list(APPEND cmd -j 1)
     endif()
 
     list(APPEND cmd --)
