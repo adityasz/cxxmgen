@@ -410,6 +410,19 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 		output_decls.global_ns.write<true>(buf);
 	}
 
+	auto make_parent_dirs = [](std::string_view path) -> llvm::Error {
+		llvm::SmallString<256> dir(path);
+		llvm::sys::path::remove_filename(dir);
+		if (dir.empty())
+			return llvm::Error::success();
+		if (std::error_code ec = llvm::sys::fs::create_directories(dir))
+			return llvm::errorCodeToError(ec);
+		return llvm::Error::success();
+	};
+
+	if (auto err = make_parent_dirs(module_path))
+		return err;
+
 	if (auto err = llvm::writeToOutput(module_path, [&](llvm::raw_ostream &os) -> llvm::Error {
 		    os << buf;
 		    return llvm::Error::success();
@@ -422,6 +435,9 @@ ModuleInterfaceGenerator::save_module(std::string_view module_path, std::string_
 
 	buf.clear();
 	output_decls.il_global_ns.write(buf);
+
+	if (auto err = make_parent_dirs(il_header_path))
+		return err;
 
 	if (auto err = llvm::writeToOutput(il_header_path, [&](llvm::raw_ostream &os) -> llvm::Error {
 		    os << buf;
