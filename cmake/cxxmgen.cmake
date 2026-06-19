@@ -47,7 +47,7 @@ function(cxxmgen module_name)
         string(REPLACE ":" ";" pair_list "${pair}")
         list(GET pair_list 0 from)
         list(GET pair_list 1 to)
-        list(APPEND cmd --replace-path ${from} ${to})
+        list(APPEND cmd --replace-path ${from} "$<1:${to}>")
     endforeach()
 
     if(DEFINED ARG_NAMESPACE)
